@@ -74,29 +74,97 @@ function frayCylinderHem(
 }
 
 /**
- * 1. THE WHITE LADY — ELENA (KAPEROSA)
- * Strictly matte dark horror PBR silhouette:
- * - Soiled wet linen (#7d776b) multi-layered tattered gown with vertex-displaced jagged hem
- * - 18 uneven hanging dark hair strips (#0e0c0c) draping over shoulders & obscuring recessed gaunt face (#8f887a)
- * - Hollow dark sockets with tiny pale pinprick eye glints (0.018m radius, emissiveIntensity 1.5)
- * - Long drooping forearms with crooked dark fingers past her waist
- * - Floating glide bob, torso sway, and permanent 30° cocked head-tilt snapping straighter only during ATTACK
+ * Generates a damp, mud-stained linen dress texture with procedural alpha-cutout ragged lace hem.
+ * Gradient creeps upward from wet dark mud (#2e2924) at hem to worn linen (#6b655a).
+ */
+function createRaggedLaceDressTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, '#6b655a');
+  grad.addColorStop(0.45, '#595349');
+  grad.addColorStop(0.75, '#403932');
+  grad.addColorStop(1.0, '#2e2924');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle vertical cloth folds & damp stains
+  for (let x = 0; x < w; x += 6) {
+    const shade = (Math.sin(x * 0.19) * 0.5 + 0.5) * 28;
+    ctx.fillStyle = `rgba(22, 18, 15, ${(shade / 255) * 0.55})`;
+    ctx.fillRect(x, 0, 4, h);
+  }
+  for (let i = 0; i < 45; i++) {
+    const sx = (i * 53) % w;
+    const sy = 100 + ((i * 37) % 156);
+    ctx.fillStyle = 'rgba(30, 22, 16, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 8 + (i % 14), 18 + (i % 24), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Carved ragged lace cutouts along lower third (alphaTest: 0.42)
+  ctx.globalCompositeOperation = 'destination-out';
+  for (let x = 0; x < w; x += 2) {
+    const tearDepth =
+      22 +
+      Math.sin(x * 0.14) * 14 +
+      Math.cos(x * 0.37) * 10 +
+      Math.sin(x * 0.91) * 7 +
+      hashNoise(x * 2.13) * 16;
+    ctx.fillStyle = 'rgba(0,0,0,1)';
+    ctx.fillRect(x, h - tearDepth, 2, tearDepth + 2);
+  }
+  // Lace eyelet holes near the bottom hem
+  for (let i = 0; i < 60; i++) {
+    const lx = (i * 29) % w;
+    const ly = h - 42 - (hashNoise(i * 7.3) * 48);
+    ctx.beginPath();
+    ctx.ellipse(lx, ly, 2.2 + (i % 3), 3.6 + (i % 4), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 1. THE WHITE LADY — ELENA SANTOS (KAPEROSA)
+ * - Sculpted multi-part dress: tattered inner slip + uneven outer lace skirt (alpha-cutout ragged hem,
+ *   damp mud gradient #2e2924 -> #6b655a worn linen)
+ * - Hunched narrow shoulders, elongated pale neck, permanent 32° (0.5585 rad) broken-neck tilt
+ * - Long bent elbows with thin splayed fingers hanging forward
+ * - 26 curved dark hair strands draping over shoulders leaving ONE sunken glossy eye catching moonlight
+ * - Irregular breathing twitch, gliding float bob, sudden jerky snap-turns when spotting a player
  */
 export function buildKaperosaModel(): ArticulatedEntityRig {
   const group = new THREE.Group();
+  const laceTex = createRaggedLaceDressTexture();
 
   const wetLinenMat = new THREE.MeshStandardMaterial({
-    color: 0x7d776b,
-    roughness: 0.92,
-    metalness: 0.05,
+    color: 0xffffff,
+    map: laceTex,
+    alphaTest: 0.42,
+    roughness: 0.93,
+    metalness: 0.04,
     emissive: 0x000000,
     emissiveIntensity: 0,
     side: THREE.DoubleSide,
   });
   const stainedHemMat = new THREE.MeshStandardMaterial({
-    color: 0x4c473f,
-    roughness: 0.94,
-    metalness: 0.05,
+    color: 0x453e36,
+    roughness: 0.95,
+    metalness: 0.04,
     emissive: 0x000000,
     emissiveIntensity: 0,
     side: THREE.DoubleSide,
@@ -213,8 +281,9 @@ export function buildKaperosaModel(): ArticulatedEntityRig {
   headPivot.position.set(0, 0.42, 0.04);
   torsoPivot.add(headPivot);
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.055, 0.15, 7), gauntSkinMat);
-  neck.position.y = 0.04;
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.052, 0.22, 8), gauntSkinMat);
+  neck.position.y = 0.065;
+  neck.rotation.z = 0.16;
 
   // Slightly recessed gaunt oval head with sunken cheekbones
   const headGeo = new THREE.IcosahedronGeometry(0.145, 2);
@@ -226,7 +295,6 @@ export function buildKaperosaModel(): ArticulatedEntityRig {
     x *= 0.8;
     y *= 1.18;
     z *= 0.84;
-    // Slight recession across the face plane & gaunt lower jaw
     if (z > 0.04 && y < 0.04) {
       x *= 0.86;
       z -= 0.015;
@@ -235,65 +303,84 @@ export function buildKaperosaModel(): ArticulatedEntityRig {
   }
   headGeo.computeVertexNormals();
   const faceMesh = new THREE.Mesh(headGeo, gauntSkinMat);
-  faceMesh.position.set(0, 0.17, -0.01);
+  faceMesh.position.set(0, 0.21, -0.01);
 
-  // Hollow sunken eye sockets + tiny pale pinprick eyes (radius 0.018m, emissiveIntensity 1.5)
-  [-0.042, 0.042].forEach((ex) => {
-    const socket = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), hollowSocketMat);
+  // Hollow dark sockets; ONLY one sunken glossy eye peeks out catching moonlight!
+  [-0.042, 0.042].forEach((ex, idx) => {
+    const socket = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), hollowSocketMat);
     socket.scale.set(1.05, 0.78, 0.55);
-    socket.position.set(ex, 0.185, 0.095);
+    socket.position.set(ex, 0.225, 0.095);
     headPivot.add(socket);
 
-    const pinpoint = new THREE.Mesh(new THREE.SphereGeometry(0.016, 7, 7), eyePinpointMat);
-    pinpoint.position.set(ex, 0.185, 0.11);
-    headPivot.add(pinpoint);
+    if (idx === 1) {
+      // Exposed glossy eye catching moonlight
+      const glossyEye = new THREE.Mesh(
+        new THREE.SphereGeometry(0.017, 8, 8),
+        new THREE.MeshStandardMaterial({
+          color: 0xd0dbe3,
+          emissive: 0x9ab0bd,
+          emissiveIntensity: 1.45,
+          roughness: 0.08,
+          metalness: 0.25,
+        })
+      );
+      glossyEye.position.set(ex, 0.225, 0.112);
+      headPivot.add(glossyEye);
+    } else {
+      // Left eye remains shrouded deep inside socket
+      const dimGlint = new THREE.Mesh(new THREE.SphereGeometry(0.008, 6, 6), eyePinpointMat);
+      dimGlint.position.set(ex, 0.225, 0.105);
+      headPivot.add(dimGlint);
+    }
   });
 
   // Recessed hollow dark mouth
   const mouth = new THREE.Mesh(new THREE.SphereGeometry(0.022, 7, 7), hollowSocketMat);
   mouth.scale.set(0.8, 1.35, 0.45);
-  mouth.position.set(0, 0.095, 0.092);
+  mouth.position.set(0, 0.132, 0.092);
 
   // Dark matted scalp crown
   const hairCrown = new THREE.Mesh(
-    new THREE.SphereGeometry(0.155, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62),
+    new THREE.SphereGeometry(0.156, 12, 9, 0, Math.PI * 2, 0, Math.PI * 0.64),
     mattedHairMat
   );
-  hairCrown.scale.set(0.92, 1.14, 0.96);
-  hairCrown.position.set(0, 0.19, -0.01);
+  hairCrown.scale.set(0.93, 1.15, 0.96);
+  hairCrown.position.set(0, 0.23, -0.01);
 
   headPivot.add(neck, faceMesh, mouth, hairCrown);
 
-  // 18 hanging, uneven dark hair strips (#0e0c0c) surrounding head & partially obscuring face
+  // 26 curved dark hair strands draping over shoulders & obscuring face leaving only one eye peeking
   const hairStrips: { mesh: THREE.Mesh; baseRotX: number; phase: number }[] = [];
-  const hairCount = 18;
+  const hairCount = 26;
   for (let i = 0; i < hairCount; i++) {
     const ang = (i / hairCount) * Math.PI * 2;
-    // Leave only narrow ragged gaps right over the center eyes so face peeks through hair
-    const isFrontCenter = Math.abs(Math.sin(ang)) < 0.24 && Math.cos(ang) > 0.85;
-    const strandLen = isFrontCenter
-      ? 0.34 + hashNoise(i * 4.1) * 0.18
-      : 0.68 + hashNoise(i * 6.3) * 0.48;
-    const strandWidth = isFrontCenter ? 0.042 : 0.068 + hashNoise(i * 2.1) * 0.036;
+    const isRightEyeGap = Math.sin(ang) > 0.16 && Math.sin(ang) < 0.44 && Math.cos(ang) > 0.78;
+    const isFrontLeftCover = Math.sin(ang) <= 0.16 && Math.sin(ang) > -0.45 && Math.cos(ang) > 0.72;
+    const strandLen = isRightEyeGap
+      ? 0.18 + hashNoise(i * 4.1) * 0.08
+      : isFrontLeftCover
+        ? 0.56 + hashNoise(i * 5.2) * 0.22
+        : 0.72 + hashNoise(i * 6.3) * 0.5;
+    const strandWidth = isRightEyeGap ? 0.026 : 0.062 + hashNoise(i * 2.1) * 0.032;
 
-    const hGeo = new THREE.PlaneGeometry(strandWidth, strandLen, 1, 4);
+    const hGeo = new THREE.PlaneGeometry(strandWidth, strandLen, 1, 6);
     hGeo.translate(0, -strandLen * 0.5, 0);
     const hp = hGeo.attributes.position as THREE.BufferAttribute;
     for (let v = 0; v < hp.count; v++) {
       const frac = Math.min(1, Math.abs(hp.getY(v)) / strandLen);
-      hp.setX(v, hp.getX(v) * (1 - frac * 0.62));
-      hp.setZ(v, Math.sin(frac * 4 + i) * 0.025 * frac);
+      hp.setX(v, hp.getX(v) * (1 - frac * 0.65) + Math.sin(frac * 5 + i) * 0.016 * frac);
+      hp.setZ(v, Math.sin(frac * 3.6 + i * 0.9) * 0.04 * frac);
     }
     hGeo.computeVertexNormals();
 
     const strand = new THREE.Mesh(hGeo, mattedHairMat);
-    const rad = isFrontCenter ? 0.125 : 0.138;
-    strand.position.set(Math.sin(ang) * rad, 0.245, Math.cos(ang) * rad - 0.005);
+    const rad = isRightEyeGap ? 0.128 : 0.139;
+    strand.position.set(Math.sin(ang) * rad, 0.28, Math.cos(ang) * rad - 0.005);
     strand.rotation.y = ang;
-    const baseRotX = isFrontCenter ? 0.04 : 0.07 + hashNoise(i * 3.7) * 0.09;
+    const baseRotX = isRightEyeGap ? 0.02 : 0.08 + hashNoise(i * 3.7) * 0.1;
     strand.rotation.x = baseRotX;
     headPivot.add(strand);
-    hairStrips.push({ mesh: strand, baseRotX, phase: i * 0.55 });
+    hairStrips.push({ mesh: strand, baseRotX, phase: i * 0.42 });
   }
 
   // Torn, yellowed-grey bridal veil trailing behind her neck
@@ -354,34 +441,43 @@ export function buildKaperosaModel(): ArticulatedEntityRig {
   const leftArm = buildDroopingArm(-1);
   const rightArm = buildDroopingArm(1);
 
-  // Permanent 30° (0.5236 rad) cocked head tilt; straightens only during ATTACK jumpscare
-  let currentHeadTilt = 0.5236;
+  // Permanent 32° (0.5585 rad) broken-neck head tilt; twitches sharply on chase/breathing
+  let currentHeadTilt = 0.5585;
+  let twitchTimer = 0;
+  let snapYawOffset = 0;
 
   return {
     group,
-    updateAnimation: ({ dt, elapsed, speed, behavior, attacking, playerDistance = 20 }) => {
+    updateAnimation: ({ dt, elapsed, speed, behavior, attacking }) => {
       const isChase = behavior === 'chase';
       const speedNorm = Math.min(1.5, speed / 3.0);
       const swayRate = isChase ? 2.15 : 0.9 + speedNorm * 0.65;
 
-      // Subtle unnatural hovering bob
-      bodyRoot.position.y = 0.14 + Math.sin(elapsed * (1.55 + speedNorm * 0.45)) * (0.06 + speedNorm * 0.03);
+      // Irregular breathing twitch & subtle unnatural hovering bob
+      const breathIrreg = Math.sin(elapsed * 2.1) * 0.03 + Math.sin(elapsed * 5.7) * 0.012;
+      bodyRoot.position.y = 0.14 + Math.sin(elapsed * (1.55 + speedNorm * 0.45)) * (0.06 + speedNorm * 0.03) + breathIrreg * 0.35;
 
-      // Torso leans forward naturally when accelerating into chase
+      // Occasional sudden jerky snap-turn when hunting/alerted
+      twitchTimer -= dt;
+      if (twitchTimer <= 0) {
+        twitchTimer = isChase ? 0.45 + Math.random() * 0.85 : 1.6 + Math.random() * 2.4;
+        snapYawOffset = Math.random() < (isChase ? 0.65 : 0.25) ? (Math.random() - 0.5) * 0.44 : 0;
+      }
+
+      // Hunched narrow shoulders heave irregularly
+      torsoPivot.scale.y = 1 + breathIrreg * 0.7;
       torsoPivot.rotation.z = Math.sin(elapsed * 1.15) * (0.04 + speedNorm * 0.03);
-      const targetLean = isChase ? 0.22 : speedNorm * 0.12 + Math.sin(elapsed * 0.85) * 0.025;
+      const targetLean = isChase ? 0.24 : 0.08 + speedNorm * 0.12 + Math.sin(elapsed * 0.85) * 0.025;
       torsoPivot.rotation.x = THREE.MathUtils.damp(torsoPivot.rotation.x, targetLean, 5.5, dt);
 
-      // Head tilt stays subtle from afar; snaps sharply when close (< 5.8m) or attacking
-      const closeSnap = playerDistance < 5.8 || Boolean(attacking);
+      // Permanent 32° broken-neck tilt with subtle jerky tremor
       const targetTilt = attacking
-        ? 0.02
-        : closeSnap
-          ? 0.5236 + Math.sin(elapsed * 16) * 0.06
-          : 0.24 + Math.sin(elapsed * 1.45) * 0.05;
-      currentHeadTilt = THREE.MathUtils.damp(currentHeadTilt, targetTilt, closeSnap ? 16 : 5, dt);
+        ? 0.42 + Math.sin(elapsed * 22) * 0.08
+        : 0.5585 + (isChase ? Math.sin(elapsed * 14) * 0.055 : Math.sin(elapsed * 1.8) * 0.025);
+      currentHeadTilt = THREE.MathUtils.damp(currentHeadTilt, targetTilt, 16, dt);
       headPivot.rotation.z = currentHeadTilt;
-      headPivot.rotation.x = attacking ? -0.18 : isChase ? -0.08 : 0.04;
+      headPivot.rotation.y = THREE.MathUtils.damp(headPivot.rotation.y, snapYawOffset, 22, dt);
+      headPivot.rotation.x = attacking ? -0.18 : isChase ? -0.06 : 0.05;
 
       // Trailing hem drift driven by speed
       const animateSkirt = (geo: THREE.CylinderGeometry, base: Float32Array, phaseOff: number) => {
@@ -546,7 +642,7 @@ export function buildTikbalangModel(): ArticulatedEntityRig {
   hump.scale.set(1.05, 0.85, 1.15);
   hump.position.set(0, 1.04, 0.02);
 
-  // Weathered protruding ribs
+  // Weathered protruding ribs + visible gaunt clavicles across chest
   for (let i = 0; i < 4; i++) {
     const rib = new THREE.Mesh(
       new THREE.TorusGeometry(0.2 - i * 0.015, 0.018, 6, 10, Math.PI * 1.45),
@@ -557,6 +653,13 @@ export function buildTikbalangModel(): ArticulatedEntityRig {
     rib.rotation.z = -0.7;
     torsoGroup.add(rib);
   }
+  [-1, 1].forEach((side) => {
+    const clavicle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.024, 0.44, 6), boneMat);
+    clavicle.position.set(side * 0.22, 0.96, 0.34);
+    clavicle.rotation.z = side * 1.38;
+    clavicle.rotation.y = side * -0.25;
+    torsoGroup.add(clavicle);
+  });
   torsoGroup.add(pelvis, gauntWaist, shoulders, hump);
 
   // Towering angled horse-skull head (~2.88m peak height)
@@ -599,11 +702,12 @@ export function buildTikbalangModel(): ArticulatedEntityRig {
     headGroup.add(socket, emberEye, ear);
   });
 
-  // Coarse ragged black horse mane tufts down the hunched neck
-  for (let m = 0; m < 5; m++) {
-    const mane = new THREE.Mesh(new THREE.ConeGeometry(0.058, 0.3, 5), charcoalHideMat);
-    mane.position.set(0, 0.2 - m * 0.13, -0.18 - m * 0.04);
-    mane.rotation.x = -1.15;
+  // Coarse ragged black horse mane tufts down the hunched neck (9 dense locks)
+  for (let m = 0; m < 9; m++) {
+    const mane = new THREE.Mesh(new THREE.ConeGeometry(0.052 + (m % 2) * 0.014, 0.32 + (m % 3) * 0.06, 5), charcoalHideMat);
+    mane.position.set(((m % 2) - 0.5) * 0.04, 0.24 - m * 0.085, -0.17 - m * 0.032);
+    mane.rotation.x = -1.12 - (m % 3) * 0.08;
+    mane.rotation.z = ((m % 2) - 0.5) * 0.24;
     headGroup.add(mane);
   }
   headGroup.add(neck, cranium, snoutBridge, nostrilCavity, jaw);
@@ -779,17 +883,19 @@ export function buildManananggalModel(): ArticulatedEntityRig {
     side: THREE.DoubleSide,
   });
   const leatherWingMat = new THREE.MeshStandardMaterial({
-    color: 0x1c1212,
-    roughness: 0.92,
-    metalness: 0.05,
-    emissive: 0x000000,
-    emissiveIntensity: 0,
+    color: 0x241414,
+    roughness: 0.88,
+    metalness: 0.04,
+    emissive: 0x0a0404,
+    emissiveIntensity: 0.1,
+    transparent: true,
+    opacity: 0.78,
     side: THREE.DoubleSide,
   });
   const wingBoneMat = new THREE.MeshStandardMaterial({
-    color: 0x5c5347,
-    roughness: 0.9,
-    metalness: 0.05,
+    color: 0x6b6052,
+    roughness: 0.88,
+    metalness: 0.06,
     emissive: 0x000000,
     emissiveIntensity: 0,
   });
@@ -918,43 +1024,47 @@ export function buildManananggalModel(): ArticulatedEntityRig {
       strut.position.copy(a).add(b).multiplyScalar(0.5);
       strut.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
       parent.add(strut);
+      // Jointed phalanges knuckle bulb
+      const knuckle = new THREE.Mesh(new THREE.SphereGeometry(rTop * 1.45, 6, 6), wingBoneMat);
+      knuckle.position.copy(b);
+      parent.add(knuckle);
     };
 
-    // Inner Wing Segment (0 -> 0.82m span)
+    // Inner Wing Segment (0 -> 0.84m span)
     const iA = new THREE.Vector3(0, 0.08, 0);
-    const iB = new THREE.Vector3(side * 0.82, 0.34, -0.08);
-    const iC = new THREE.Vector3(side * 0.74, -0.78, -0.18);
+    const iB = new THREE.Vector3(side * 0.84, 0.36, -0.08);
+    const iC = new THREE.Vector3(side * 0.76, -0.8, -0.18);
     const iD = new THREE.Vector3(0, -0.62, -0.05);
 
     shoulderPivot.add(buildCamberedPanel(iA, iB, iC, iD, -0.14));
-    addBoneStrut(shoulderPivot, iA, iB, 0.022, 0.03);
-    addBoneStrut(shoulderPivot, iB, iC, 0.014, 0.018);
+    addBoneStrut(shoulderPivot, iA, iB, 0.024, 0.032);
+    addBoneStrut(shoulderPivot, iB, iC, 0.015, 0.02);
 
     // Thumb claw spur at wrist joint
-    const wristSpur = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.16, 5), wingBoneMat);
-    wristSpur.position.set(side * 0.82, 0.42, -0.05);
+    const wristSpur = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.18, 5), wingBoneMat);
+    wristSpur.position.set(side * 0.84, 0.44, -0.05);
     wristSpur.rotation.z = -side * 0.35;
     shoulderPivot.add(wristSpur);
 
-    // Outer Articulated Wing Segment (0.82m -> 1.72m per side = ~3.44m total wingspan!)
+    // Outer Articulated Wing Segment (0.84m -> 1.8m per side = 3.6m total wingspan!)
     const wristPivot = new THREE.Group();
     wristPivot.position.copy(iB);
 
     const o0 = new THREE.Vector3(0, 0, 0);
-    const oTip = new THREE.Vector3(side * 0.94, 0.18, -0.16);
-    const oMid = new THREE.Vector3(side * 0.64, -0.62, -0.22);
-    const oInner = new THREE.Vector3(side * 0.24, -0.96, -0.18);
-    const oBase = new THREE.Vector3(-side * 0.08, -1.12, -0.1);
+    const oTip = new THREE.Vector3(side * 0.98, 0.2, -0.16);
+    const oMid = new THREE.Vector3(side * 0.68, -0.64, -0.22);
+    const oInner = new THREE.Vector3(side * 0.26, -0.98, -0.18);
+    const oBase = new THREE.Vector3(-side * 0.08, -1.14, -0.1);
 
-    // Three ribbed membrane fingers on outer wing
+    // Ribbed translucent membrane panels
     wristPivot.add(buildCamberedPanel(o0, oTip, oMid, oInner, -0.12));
     wristPivot.add(buildCamberedPanel(o0, oInner, oBase, new THREE.Vector3(-side * 0.08, -0.6, -0.05), -0.1));
 
-    // Thin structural bone struts fanning out from wrist
-    addBoneStrut(wristPivot, o0, oTip, 0.014, 0.022);
-    addBoneStrut(wristPivot, o0, oMid, 0.01, 0.016);
-    addBoneStrut(wristPivot, o0, oInner, 0.01, 0.015);
-    addBoneStrut(wristPivot, o0, oBase, 0.009, 0.014);
+    // Jointed phalanges bone struts fanning out from wrist
+    addBoneStrut(wristPivot, o0, oTip, 0.015, 0.024);
+    addBoneStrut(wristPivot, o0, oMid, 0.011, 0.017);
+    addBoneStrut(wristPivot, o0, oInner, 0.011, 0.016);
+    addBoneStrut(wristPivot, o0, oBase, 0.01, 0.015);
 
     shoulderPivot.add(wristPivot);
     hoverRoot.add(shoulderPivot);

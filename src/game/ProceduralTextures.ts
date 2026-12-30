@@ -20,6 +20,22 @@ export interface GameTextureSet {
   paperNote: THREE.CanvasTexture;
   barrioSign: THREE.CanvasTexture;
   shedSign: THREE.CanvasTexture;
+  wetAsphaltBump: THREE.CanvasTexture;
+  capizAmber: THREE.CanvasTexture;
+  capizBump: THREE.CanvasTexture;
+  machucaTile: THREE.CanvasTexture;
+  machucaTileBump: THREE.CanvasTexture;
+  sawaliWeave: THREE.CanvasTexture;
+  sawaliWeaveBump: THREE.CanvasTexture;
+  solihiyaWeave: THREE.CanvasTexture;
+  chbPlaster: THREE.CanvasTexture;
+  chbPlasterBump: THREE.CanvasTexture;
+  outpostPlaster: THREE.CanvasTexture;
+  hazardStripe: THREE.CanvasTexture;
+  sariSign: THREE.CanvasTexture;
+  outpostSign: THREE.CanvasTexture;
+  newspaperPage: THREE.CanvasTexture;
+  porcelainTile: THREE.CanvasTexture;
 }
 
 function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -138,6 +154,29 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
     }
   }
   const capizRed = finalizeTexture(capizCanvas, 1, 1, aniso);
+
+  // 4b. Warm Golden 1924 Capiz Shell Window (for Memory Shift & welcoming heritage facade)
+  const [capizACanvas, caCtx] = makeCanvas(256, 256);
+  caCtx.fillStyle = '#241a12';
+  caCtx.fillRect(0, 0, 256, 256);
+  for (let gx = 0; gx < grid; gx++) {
+    for (let gy = 0; gy < grid; gy++) {
+      const grad = caCtx.createRadialGradient(
+        gx * cell + cell * 0.5,
+        gy * cell + cell * 0.5,
+        2,
+        gx * cell + cell * 0.5,
+        gy * cell + cell * 0.5,
+        cell * 0.62
+      );
+      grad.addColorStop(0, '#f2c179');
+      grad.addColorStop(0.62, '#a86b2d');
+      grad.addColorStop(1, '#3d220e');
+      caCtx.fillStyle = grad;
+      caCtx.fillRect(gx * cell + 3, gy * cell + 3, cell - 6, cell - 6);
+    }
+  }
+  const capizAmber = finalizeTexture(capizACanvas, 1, 1, aniso);
 
   // 5. Wet Muddy Barrio Cobblestone & Rain-soaked Soil
   const [mudCanvas, mCtx] = makeCanvas(256, 256);
@@ -335,6 +374,31 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
   const wetAsphalt = finalizeTexture(asphaltC, 1, 5, aniso);
   const wetAsphaltRough = finalizeTexture(asphaltRC, 1, 5, aniso, true);
 
+  // 10b. Cracked Asphalt Bump Map (micro-aggregate + etched crack relief)
+  const [asphaltBC, abCtx] = makeCanvas(512, 512);
+  abCtx.fillStyle = '#808080';
+  abCtx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 4800; i++) {
+    const shade = 92 + Math.floor(Math.random() * 72);
+    abCtx.fillStyle = `rgb(${shade},${shade},${shade})`;
+    abCtx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
+  }
+  abCtx.strokeStyle = '#181818';
+  abCtx.lineWidth = 2.5;
+  for (let c = 0; c < 14; c++) {
+    let cx = Math.random() * 512;
+    let cy = Math.random() * 512;
+    abCtx.beginPath();
+    abCtx.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (Math.random() - 0.5) * 44;
+      cy += Math.random() * 34;
+      abCtx.lineTo(cx, cy);
+    }
+    abCtx.stroke();
+  }
+  const wetAsphaltBump = finalizeTexture(asphaltBC, 1, 5, aniso, true);
+
   // 11. Rusted Tin Roughness Map (rust is matte, damp iron streaks are glossier)
   const [ironRC, irCtx] = makeCanvas(256, 256);
   irCtx.fillStyle = '#707070';
@@ -433,6 +497,287 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
   shedSign.wrapS = THREE.ClampToEdgeWrapping;
   shedSign.wrapT = THREE.ClampToEdgeWrapping;
 
+  // 16. Capiz Shell Window Linear Bump Map (recessed panes + raised wooden mullions)
+  const [capizBC, cbCtx] = makeCanvas(256, 256);
+  cbCtx.fillStyle = '#e8e8e8';
+  cbCtx.fillRect(0, 0, 256, 256);
+  for (let gx = 0; gx < grid; gx++) {
+    for (let gy = 0; gy < grid; gy++) {
+      cbCtx.fillStyle = '#555555';
+      cbCtx.fillRect(gx * cell + 3, gy * cell + 3, cell - 6, cell - 6);
+      cbCtx.strokeStyle = '#909090';
+      cbCtx.lineWidth = 1;
+      cbCtx.strokeRect(gx * cell + 6, gy * cell + 6, cell - 12, cell - 12);
+    }
+  }
+  const capizBump = finalizeTexture(capizBC, 1, 1, aniso, true);
+
+  // 17. Spanish-Colonial Machuca Geometric Heritage Floor Tiles (albedo + bump)
+  const [machC, mcCtx] = makeCanvas(256, 256);
+  const [machBC, mcbCtx] = makeCanvas(256, 256);
+  mcCtx.fillStyle = '#c8bfa6';
+  mcCtx.fillRect(0, 0, 256, 256);
+  mcbCtx.fillStyle = '#d0d0d0';
+  mcbCtx.fillRect(0, 0, 256, 256);
+  const tSize = 64;
+  for (let tx = 0; tx < 4; tx++) {
+    for (let ty = 0; ty < 4; ty++) {
+      const ox = tx * tSize;
+      const oy = ty * tSize;
+      const alt = (tx + ty) % 2 === 0;
+      mcCtx.fillStyle = alt ? '#6f6552' : '#4a4337';
+      mcCtx.fillRect(ox + 2, oy + 2, tSize - 4, tSize - 4);
+      // Corner heritage diamonds
+      mcCtx.fillStyle = alt ? '#8f7e5f' : '#73604a';
+      mcCtx.beginPath();
+      mcCtx.moveTo(ox + tSize / 2, oy + 8);
+      mcCtx.lineTo(ox + tSize - 8, oy + tSize / 2);
+      mcCtx.lineTo(ox + tSize / 2, oy + tSize - 8);
+      mcCtx.lineTo(ox + 8, oy + tSize / 2);
+      mcCtx.closePath();
+      mcCtx.fill();
+      // Inner muted terracotta/olive rosette
+      mcCtx.fillStyle = alt ? '#5e2c26' : '#314233';
+      mcCtx.beginPath();
+      mcCtx.arc(ox + tSize / 2, oy + tSize / 2, 11, 0, Math.PI * 2);
+      mcCtx.fill();
+      mcCtx.fillStyle = '#a8966e';
+      mcCtx.beginPath();
+      mcCtx.arc(ox + tSize / 2, oy + tSize / 2, 4.5, 0, Math.PI * 2);
+      mcCtx.fill();
+      // Grout seams
+      mcCtx.strokeStyle = '#1b1814';
+      mcCtx.lineWidth = 2;
+      mcCtx.strokeRect(ox, oy, tSize, tSize);
+      mcbCtx.strokeStyle = '#252525';
+      mcbCtx.lineWidth = 4;
+      mcbCtx.strokeRect(ox, oy, tSize, tSize);
+    }
+  }
+  for (let i = 0; i < 420; i++) {
+    mcCtx.fillStyle = Math.random() > 0.5 ? 'rgba(12,10,8,0.16)' : 'rgba(200,190,165,0.08)';
+    mcCtx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+  }
+  const machucaTile = finalizeTexture(machC, 4, 4, aniso);
+  const machucaTileBump = finalizeTexture(machBC, 4, 4, aniso, true);
+
+  // 18. Woven Sawali / Bamboo Matting (albedo + bump)
+  const [sawC, swCtx] = makeCanvas(256, 256);
+  const [sawBC, swbCtx] = makeCanvas(256, 256);
+  swCtx.fillStyle = '#3a2d1b';
+  swCtx.fillRect(0, 0, 256, 256);
+  swbCtx.fillStyle = '#303030';
+  swbCtx.fillRect(0, 0, 256, 256);
+  const strip = 16;
+  for (let y = 0; y < 256; y += strip) {
+    for (let x = 0; x < 256; x += strip) {
+      const over = ((x / strip) + (y / strip)) % 2 === 0;
+      const v = 56 + Math.floor(Math.random() * 26);
+      swCtx.fillStyle = over
+        ? `rgb(${v + 28}, ${v + 12}, ${v - 16})`
+        : `rgb(${v + 10}, ${v}, ${v - 22})`;
+      swCtx.fillRect(x + 1, y + 1, strip - 2, strip - 2);
+      swbCtx.fillStyle = over ? '#d8d8d8' : '#787878';
+      swbCtx.fillRect(x + 1, y + 1, strip - 2, strip - 2);
+    }
+  }
+  const sawaliWeave = finalizeTexture(sawC, 2, 2, aniso);
+  const sawaliWeaveBump = finalizeTexture(sawBC, 2, 2, aniso, true);
+
+  // 19. Solihiya Rattan Cane Lattice (for antique Filipino sala chairs & sofa backs)
+  const [solC, slCtx] = makeCanvas(128, 128);
+  slCtx.fillStyle = '#1b140d';
+  slCtx.fillRect(0, 0, 128, 128);
+  slCtx.strokeStyle = '#a27b47';
+  slCtx.lineWidth = 3;
+  for (let i = -128; i < 256; i += 16) {
+    slCtx.beginPath();
+    slCtx.moveTo(i, 0);
+    slCtx.lineTo(i + 128, 128);
+    slCtx.stroke();
+    slCtx.beginPath();
+    slCtx.moveTo(i + 128, 0);
+    slCtx.lineTo(i, 128);
+    slCtx.stroke();
+  }
+  slCtx.lineWidth = 2;
+  slCtx.strokeStyle = '#b99259';
+  for (let y = 0; y <= 128; y += 16) {
+    slCtx.beginPath();
+    slCtx.moveTo(0, y);
+    slCtx.lineTo(128, y);
+    slCtx.stroke();
+  }
+  for (let x = 0; x <= 128; x += 16) {
+    slCtx.beginPath();
+    slCtx.moveTo(x, 0);
+    slCtx.lineTo(x, 128);
+    slCtx.stroke();
+  }
+  const solihiyaWeave = finalizeTexture(solC, 2, 1, aniso);
+
+  // 20. Weathered Cream/Grey Hollow-Block Plaster (CHB) with flaking paint & moss streaks
+  const [chbC, chCtx] = makeCanvas(256, 256);
+  const [chbBC, chbCtx] = makeCanvas(256, 256);
+  chCtx.fillStyle = '#6c685c';
+  chCtx.fillRect(0, 0, 256, 256);
+  chbCtx.fillStyle = '#707070';
+  chbCtx.fillRect(0, 0, 256, 256);
+  // Subtle hollow block outline showing through aged plaster
+  for (let r = 0; r < 8; r++) {
+    const off = (r % 2) * 32;
+    for (let c = -1; c < 5; c++) {
+      chCtx.strokeStyle = 'rgba(42, 40, 35, 0.25)';
+      chCtx.lineWidth = 2;
+      chCtx.strokeRect(c * 64 + off, r * 32, 64, 32);
+      chbCtx.strokeStyle = '#3c3c3c';
+      chbCtx.lineWidth = 2;
+      chbCtx.strokeRect(c * 64 + off, r * 32, 64, 32);
+    }
+  }
+  // Peeling patches & vertical rain/moss streaks
+  for (let i = 0; i < 42; i++) {
+    const px = Math.random() * 256;
+    const py = Math.random() * 256;
+    chCtx.fillStyle = i % 3 === 0 ? 'rgba(32, 46, 30, 0.32)' : 'rgba(54, 52, 48, 0.38)';
+    chCtx.fillRect(px, py, 10 + Math.random() * 28, 28 + Math.random() * 68);
+  }
+  for (let i = 0; i < 700; i++) {
+    const s = 55 + Math.floor(Math.random() * 48);
+    chCtx.fillStyle = `rgba(${s},${s - 2},${s - 6},0.22)`;
+    chCtx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+    const b = 90 + Math.floor(Math.random() * 90);
+    chbCtx.fillStyle = `rgb(${b},${b},${b})`;
+    chbCtx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+  }
+  const chbPlaster = finalizeTexture(chbC, 2, 2, aniso);
+  const chbPlasterBump = finalizeTexture(chbBC, 2, 2, aniso, true);
+
+  // 21. Faded Mint/Cream Painted Hollow-Block Plaster for Barangay Tanod Outpost
+  const [opC, opCtx] = makeCanvas(256, 256);
+  opCtx.fillStyle = '#53685d';
+  opCtx.fillRect(0, 0, 256, 256);
+  opCtx.fillStyle = '#7b786a';
+  opCtx.fillRect(0, 0, 256, 138);
+  // Subtle cream dado stripe between mint lower wall & cream upper wall
+  opCtx.fillStyle = '#2d3f35';
+  opCtx.fillRect(0, 136, 256, 8);
+  for (let i = 0; i < 48; i++) {
+    opCtx.fillStyle = i % 2 === 0 ? 'rgba(28, 34, 28, 0.25)' : 'rgba(92, 68, 44, 0.16)';
+    opCtx.fillRect(Math.random() * 256, Math.random() * 256, 10 + Math.random() * 26, 24 + Math.random() * 52);
+  }
+  const outpostPlaster = finalizeTexture(opC, 2, 1, aniso);
+
+  // 22. Faded Yellow/Black Concrete Bridge Parapet Hazard Stripes
+  const [hzC, hzCtx] = makeCanvas(256, 64);
+  hzCtx.fillStyle = '#9c8330';
+  hzCtx.fillRect(0, 0, 256, 64);
+  hzCtx.fillStyle = '#1b1a18';
+  for (let x = -64; x < 320; x += 48) {
+    hzCtx.beginPath();
+    hzCtx.moveTo(x, 0);
+    hzCtx.lineTo(x + 24, 0);
+    hzCtx.lineTo(x + 48, 64);
+    hzCtx.lineTo(x + 24, 64);
+    hzCtx.closePath();
+    hzCtx.fill();
+  }
+  for (let i = 0; i < 160; i++) {
+    hzCtx.fillStyle = 'rgba(42,38,34,0.38)';
+    hzCtx.fillRect(Math.random() * 256, Math.random() * 64, 6 + Math.random() * 14, 3 + Math.random() * 8);
+  }
+  const hazardStripe = finalizeTexture(hzC, 3, 1, aniso);
+
+  // 23. Painted Wooden "MANG KIKO'S SARI-SARI STORE" Signboard
+  const [ssC, sarCtx] = makeCanvas(512, 96);
+  sarCtx.fillStyle = '#5c1f19';
+  sarCtx.fillRect(0, 0, 512, 96);
+  sarCtx.strokeStyle = '#d4a644';
+  sarCtx.lineWidth = 6;
+  sarCtx.strokeRect(6, 6, 500, 84);
+  sarCtx.fillStyle = '#f2dfa6';
+  sarCtx.font = 'bold 30px Georgia, serif';
+  sarCtx.textAlign = 'center';
+  sarCtx.textBaseline = 'middle';
+  sarCtx.fillText("MANG KIKO'S SARI-SARI", 256, 40);
+  sarCtx.fillStyle = '#dfb860';
+  sarCtx.font = '15px monospace';
+  sarCtx.fillText('TINDAHAN · COLD DRINKS · YELO', 256, 70);
+  for (let i = 0; i < 90; i++) {
+    sarCtx.fillStyle = 'rgba(20,12,8,0.28)';
+    sarCtx.fillRect(Math.random() * 512, Math.random() * 96, 8 + Math.random() * 16, 3 + Math.random() * 9);
+  }
+  const sariSign = finalizeTexture(ssC, 1, 1, aniso);
+  sariSign.wrapS = THREE.ClampToEdgeWrapping;
+  sariSign.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 24. Painted Wooden "BARANGAY TANOD OUTPOST" Signboard
+  const [osC, osCtx] = makeCanvas(512, 96);
+  osCtx.fillStyle = '#1b3146';
+  osCtx.fillRect(0, 0, 512, 96);
+  osCtx.strokeStyle = '#d4b468';
+  osCtx.lineWidth = 6;
+  osCtx.strokeRect(6, 6, 500, 84);
+  osCtx.fillStyle = '#ebe4d0';
+  osCtx.font = 'bold 28px sans-serif';
+  osCtx.textAlign = 'center';
+  osCtx.textBaseline = 'middle';
+  osCtx.fillText('BARANGAY TANOD OUTPOST', 256, 39);
+  osCtx.fillStyle = '#d6bd72';
+  osCtx.font = '15px monospace';
+  osCtx.fillText('BARRIO SAN ISIDRO · PUROK 4', 256, 69);
+  for (let i = 0; i < 85; i++) {
+    osCtx.fillStyle = 'rgba(12,16,20,0.32)';
+    osCtx.fillRect(Math.random() * 512, Math.random() * 96, 8 + Math.random() * 18, 3 + Math.random() * 10);
+  }
+  const outpostSign = finalizeTexture(osC, 1, 1, aniso);
+  outpostSign.wrapS = THREE.ClampToEdgeWrapping;
+  outpostSign.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 25. Discarded Wet 1984 Newspaper Sheet
+  const [npC, npCtx] = makeCanvas(256, 256);
+  npCtx.fillStyle = '#9a927d';
+  npCtx.fillRect(0, 0, 256, 256);
+  npCtx.fillStyle = '#1c1a16';
+  npCtx.fillRect(16, 18, 224, 24);
+  npCtx.fillStyle = '#b9b098';
+  npCtx.font = 'bold 14px serif';
+  npCtx.textAlign = 'center';
+  npCtx.fillText('THE MANILA CHRONICLE', 128, 34);
+  npCtx.fillStyle = '#2d2922';
+  for (let col = 0; col < 3; col++) {
+    for (let r = 0; r < 11; r++) {
+      npCtx.fillRect(18 + col * 76, 56 + r * 15, 62 - (r % 3) * 8, 4);
+    }
+  }
+  for (let i = 0; i < 20; i++) {
+    npCtx.fillStyle = 'rgba(30,28,22,0.28)';
+    npCtx.beginPath();
+    npCtx.arc(Math.random() * 256, Math.random() * 256, 8 + Math.random() * 18, 0, Math.PI * 2);
+    npCtx.fill();
+  }
+  const newspaperPage = finalizeTexture(npC, 1, 1, aniso);
+  newspaperPage.wrapS = THREE.ClampToEdgeWrapping;
+  newspaperPage.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 26. Checkerboard Aged Chapel Stone Floor Tile
+  const [ptC, ptCtx] = makeCanvas(256, 256);
+  for (let x = 0; x < 4; x++) {
+    for (let y = 0; y < 4; y++) {
+      const dark = (x + y) % 2 === 0;
+      ptCtx.fillStyle = dark ? '#2d2a25' : '#524b3f';
+      ptCtx.fillRect(x * 64 + 1, y * 64 + 1, 62, 62);
+      ptCtx.strokeStyle = '#151311';
+      ptCtx.lineWidth = 2;
+      ptCtx.strokeRect(x * 64, y * 64, 64, 64);
+    }
+  }
+  for (let i = 0; i < 320; i++) {
+    ptCtx.fillStyle = 'rgba(20, 28, 18, 0.22)';
+    ptCtx.fillRect(Math.random() * 256, Math.random() * 256, 4, 4);
+  }
+  const porcelainTile = finalizeTexture(ptC, 4, 4, aniso);
+
   return {
     adobeStone,
     adobeStoneBump,
@@ -453,6 +798,22 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
     paperNote,
     barrioSign,
     shedSign,
+    wetAsphaltBump,
+    capizAmber,
+    capizBump,
+    machucaTile,
+    machucaTileBump,
+    sawaliWeave,
+    sawaliWeaveBump,
+    solihiyaWeave,
+    chbPlaster,
+    chbPlasterBump,
+    outpostPlaster,
+    hazardStripe,
+    sariSign,
+    outpostSign,
+    newspaperPage,
+    porcelainTile,
   };
 }
 

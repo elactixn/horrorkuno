@@ -53,6 +53,8 @@ export interface NetworkCallbacks {
   onMimicCallReceived?: (x: number, y: number, z: number, line: string) => void;
   onRemoteVoiceStream?: (peerId: string, stream: MediaStream) => void;
   onRemoteVoiceEnded?: (peerId: string) => void;
+  onLocalVoiceStream?: (stream: MediaStream) => void;
+  onLocalVoiceEnded?: () => void;
   onChapelComplete?: () => void;
   onNpcDialogueReceived?: (payload: {
     npcId: NpcId;
@@ -472,10 +474,35 @@ export class NetworkManager {
         this.processClientPickupDelta(msg.action);
         break;
 
-      case 'world_sync':
-        this.progress = msg.progress;
-        this.callbacks.onWorldSync(msg.progress);
+      case 'world_sync': {
+        const incoming = msg.progress;
+        const localCompleted = this.progress.chapelBellCompleted;
+        const mergedCompleted = localCompleted || incoming.chapelBellCompleted;
+        const localActive = this.progress.chapelBellActive;
+        let mergedTimer = incoming.chapelBellTimer;
+        let mergedHoldout = incoming.chapelHoldoutRemaining;
+        let mergedActive = incoming.chapelBellActive && !mergedCompleted;
+        if (mergedCompleted) {
+          mergedTimer = 0;
+          mergedHoldout = 0;
+          mergedActive = false;
+        } else if (localActive) {
+          // Never allow stale network snapshots to increase the local countdown
+          mergedActive = true;
+          mergedTimer = Math.min(this.progress.chapelBellTimer, incoming.chapelBellTimer > 0 ? incoming.chapelBellTimer : this.progress.chapelBellTimer);
+          mergedHoldout = Math.min(this.progress.chapelHoldoutRemaining, incoming.chapelHoldoutRemaining > 0 ? incoming.chapelHoldoutRemaining : this.progress.chapelHoldoutRemaining);
+        }
+        this.progress = {
+          ...incoming,
+          chapelBellCompleted: mergedCompleted,
+          chapelBellActive: mergedActive,
+          chapelHoldoutActive: mergedActive,
+          chapelBellTimer: mergedTimer,
+          chapelHoldoutRemaining: mergedHoldout,
+        };
+        this.callbacks.onWorldSync(this.progress);
         break;
+      }
 
       case 'entities_sync':
         this.callbacks.onEntitiesSync(msg.entities);
@@ -771,18 +798,22 @@ export class NetworkManager {
     };
   }
 
-  public async toggleVoiceChat(): Promise<boolean> {
+  public async toggleVoiceChat(): Promise<{ enabled: boolean; error?: string }> {
     if (this.voiceEnabled) {
       this.disableVoiceChat();
-      return false;
+      return { enabled: false };
     }
-    if (!navigator.mediaDevices?.getUserMedia || this.mode === 'solo' || !this.peer) {
-      return false;
+    if (this.mode === 'solo' || !this.peer) {
+      return { enabled: false, error: 'Voice chat is only available in Co-op rooms.' };
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      return { enabled: false, error: 'Microphone API unavailable in this browser.' };
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       this.localStream = stream;
       this.voiceEnabled = true;
+      this.callbacks.onLocalVoiceStream?.(stream);
       // Call all known teammates in the peer mesh
       this.players.forEach((p) => {
         if (p.id !== this.localPlayerId && this.peer && !this.mediaConns.has(p.id)) {
@@ -790,10 +821,16 @@ export class NetworkManager {
           this.wireMediaConn(call);
         }
       });
-      return true;
-    } catch {
+      return { enabled: true };
+    } catch (err) {
       this.voiceEnabled = false;
-      return false;
+      const denied = err instanceof Error && /denied|permission|notallowed/i.test(err.name + ' ' + err.message);
+      return {
+        enabled: false,
+        error: denied
+          ? 'Microphone permission denied — continuing without mic.'
+          : 'Could not access microphone — continuing without mic.',
+      };
     }
   }
 
@@ -801,6 +838,7 @@ export class NetworkManager {
     this.voiceEnabled = false;
     this.localStream?.getTracks().forEach((t) => t.stop());
     this.localStream = null;
+    this.callbacks.onLocalVoiceEnded?.();
     this.mediaConns.forEach((mc, id) => {
       try {
         mc.close();

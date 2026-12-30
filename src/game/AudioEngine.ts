@@ -9,6 +9,7 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private ambientGain: GainNode | null = null;
+  private ambientFilter: BiquadFilterNode | null = null;
   private droneOsc1: OscillatorNode | null = null;
   private droneOsc2: OscillatorNode | null = null;
   private droneFilter: BiquadFilterNode | null = null;
@@ -53,7 +54,14 @@ export class AudioEngine {
     246.94, 261.63, 311.13, 349.23, 392.0, 311.13, 293.66, 261.63,
   ];
 
+  private speechUnlocked = false;
+  private voiceMuted = false;
+  private preferredVoice: SpeechSynthesisVoice | null = null;
+  private preferredFemaleVoice: SpeechSynthesisVoice | null = null;
+  private preferredMaleVoice: SpeechSynthesisVoice | null = null;
+
   public init(): void {
+    this.unlockSpeechSynthesis();
     if (this.initialized) {
       if (this.ctx && this.ctx.state === 'suspended') {
         void this.ctx.resume();
@@ -74,7 +82,12 @@ export class AudioEngine {
 
       this.ambientGain = this.ctx.createGain();
       this.ambientGain.gain.value = 0.55;
-      this.ambientGain.connect(this.masterGain);
+      this.ambientFilter = this.ctx.createBiquadFilter();
+      this.ambientFilter.type = 'lowpass';
+      this.ambientFilter.frequency.value = 18000;
+      this.ambientFilter.Q.value = 0.85;
+      this.ambientGain.connect(this.ambientFilter);
+      this.ambientFilter.connect(this.masterGain);
 
       this.prewarmBuffers(this.ctx);
       this.setupAmbientBeds();
@@ -322,10 +335,20 @@ export class AudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.05);
     }
+    if (muted) this.stopSpeech();
   }
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public setVoiceMuted(muted: boolean): void {
+    this.voiceMuted = muted;
+    if (muted) this.stopSpeech();
+  }
+
+  public isVoiceMuted(): boolean {
+    return this.voiceMuted;
   }
 
   public setVolume(vol: number): void {
@@ -337,6 +360,151 @@ export class AudioEngine {
 
   public getVolume(): number {
     return this.volume;
+  }
+
+  // =========================================================================
+  // BUILT-IN BROWSER speechSynthesis VOICED NPC & WHISPER ENGINE (Zero MP3s)
+  // =========================================================================
+  private refreshSpeechVoices(): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const voices = window.speechSynthesis.getVoices();
+    if (!voices.length) return;
+
+    const phVoice = voices.find((v) => /en-ph|fil|tl-ph|tagalog/i.test(v.lang) || /filipino|philippines/i.test(v.name));
+    const enVoices = voices.filter((v) => /^en/i.test(v.lang));
+    this.preferredVoice = phVoice ?? enVoices[0] ?? voices[0] ?? null;
+
+    this.preferredFemaleVoice =
+      phVoice ??
+      enVoices.find((v) => /female|samantha|victoria|karen|zira|aria|jenny|moira|tessa/i.test(v.name)) ??
+      this.preferredVoice;
+
+    this.preferredMaleVoice =
+      phVoice ??
+      enVoices.find((v) => /male|daniel|david|mark|alex|fred|george|guy/i.test(v.name)) ??
+      this.preferredVoice;
+  }
+
+  public unlockSpeechSynthesis(): void {
+    if (this.speechUnlocked) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    this.speechUnlocked = true;
+    try {
+      this.refreshSpeechVoices();
+      window.speechSynthesis.onvoiceschanged = () => this.refreshSpeechVoices();
+      // Silent unlock nudge on first user gesture
+      const dummy = new SpeechSynthesisUtterance('');
+      dummy.volume = 0;
+      window.speechSynthesis.speak(dummy);
+    } catch {
+      // ignore unsupported browser synthesis
+    }
+  }
+
+  public stopSpeech(): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
+  }
+
+  private playSpeechStaticBed(durationSec: number, gainLevel = 0.055): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const dur = Math.min(9.0, Math.max(1.2, durationSec));
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1480;
+    bp.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(gainLevel, now + 0.18);
+    g.gain.setValueAtTime(gainLevel, now + Math.max(0.25, dur - 0.35));
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, Math.random() * 1.2, dur + 0.05);
+  }
+
+  public speakCharacterLine(
+    profile: 'mang_ernesto' | 'aling_pilar' | 'lola_soling' | 'radio' | 'whisper' | 'well_cry' | 'narrator',
+    text: string,
+    opts?: { cancelPrevious?: boolean }
+  ): void {
+    if (this.muted || this.voiceMuted) return;
+    if (!text.trim()) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+
+    this.unlockSpeechSynthesis();
+    if (!this.preferredVoice) this.refreshSpeechVoices();
+
+    const shouldCancel = opts?.cancelPrevious !== false;
+    try {
+      if (shouldCancel) {
+        window.speechSynthesis.cancel();
+      }
+      const utter = new SpeechSynthesisUtterance(text);
+      const volScale = Math.max(0.1, Math.min(1, this.volume));
+
+      switch (profile) {
+        case 'mang_ernesto':
+          utter.pitch = 0.78;
+          utter.rate = 0.88;
+          utter.volume = 0.9 * volScale;
+          if (this.preferredMaleVoice) utter.voice = this.preferredMaleVoice;
+          break;
+        case 'aling_pilar':
+          utter.pitch = 1.05;
+          utter.rate = 0.82;
+          utter.volume = 0.85 * volScale;
+          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
+          break;
+        case 'lola_soling':
+          utter.pitch = 0.72;
+          utter.rate = 0.74;
+          utter.volume = 0.9 * volScale;
+          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
+          break;
+        case 'radio':
+          utter.pitch = 0.70 + Math.random() * 0.14;
+          utter.rate = 0.72 + Math.random() * 0.08;
+          utter.volume = 0.65 * volScale;
+          if (this.preferredMaleVoice) utter.voice = this.preferredMaleVoice;
+          this.playSpeechStaticBed(Math.min(8.0, Math.max(2.2, text.length * 0.068)), 0.075);
+          break;
+        case 'well_cry':
+          utter.pitch = 0.78 + Math.random() * 0.07;
+          utter.rate = 0.70 + Math.random() * 0.06;
+          utter.volume = 0.62 * volScale;
+          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
+          this.playSpeechStaticBed(Math.min(5.5, Math.max(2.0, text.length * 0.075)), 0.045);
+          break;
+        case 'whisper':
+          utter.pitch = 0.65 + Math.random() * 0.18;
+          utter.rate = 0.71 + Math.random() * 0.09;
+          utter.volume = 0.56 * volScale;
+          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
+          this.playSpeechStaticBed(Math.min(5.0, Math.max(1.8, text.length * 0.072)), 0.05);
+          break;
+        case 'narrator':
+          utter.pitch = 0.80;
+          utter.rate = 0.84;
+          utter.volume = 0.76 * volScale;
+          if (this.preferredVoice) utter.voice = this.preferredVoice;
+          break;
+      }
+
+      if (utter.voice) utter.lang = utter.voice.lang;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore synthesis playback failures
+    }
   }
 
   private setupAmbientBeds(): void {
@@ -1447,14 +1615,69 @@ export class AudioEngine {
     string,
     {
       source: MediaStreamAudioSourceNode;
-      filter: BiquadFilterNode;
+      hpFilter: BiquadFilterNode;
+      lpFilter: BiquadFilterNode;
       panner: PannerNode;
       gain: GainNode;
+      analyser: AnalyserNode;
+      data: Uint8Array<ArrayBuffer>;
     }
   > = new Map();
+  private localMicNode: {
+    source: MediaStreamAudioSourceNode;
+    analyser: AnalyserNode;
+    data: Uint8Array<ArrayBuffer>;
+  } | null = null;
   private radioStaticGain: GainNode | null = null;
   private radioStaticSource: AudioBufferSourceNode | null = null;
   private weatherIntensity = 0.25;
+
+  public attachLocalMicAnalyser(stream: MediaStream): void {
+    this.init();
+    if (!this.ctx) return;
+    this.detachLocalMicAnalyser();
+    try {
+      const source = this.ctx.createMediaStreamSource(stream);
+      const analyser = this.ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.55;
+      source.connect(analyser);
+      const data = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      this.localMicNode = { source, analyser, data };
+    } catch {
+      // ignore unsupported mic stream
+    }
+  }
+
+  public detachLocalMicAnalyser(): void {
+    if (!this.localMicNode) return;
+    try {
+      this.localMicNode.source.disconnect();
+      this.localMicNode.analyser.disconnect();
+    } catch {
+      // ignore
+    }
+    this.localMicNode = null;
+  }
+
+  public getLocalMicLevel(): number {
+    if (!this.localMicNode) return 0;
+    this.localMicNode.analyser.getByteFrequencyData(this.localMicNode.data);
+    let sum = 0;
+    const arr = this.localMicNode.data;
+    for (let i = 0; i < arr.length; i++) sum += arr[i];
+    return arr.length > 0 ? Math.min(1, sum / (arr.length * 140)) : 0;
+  }
+
+  public getRemoteVoiceLevel(peerId: string): number {
+    const node = this.voiceNodes.get(peerId);
+    if (!node) return 0;
+    node.analyser.getByteFrequencyData(node.data);
+    let sum = 0;
+    const arr = node.data;
+    for (let i = 0; i < arr.length; i++) sum += arr[i];
+    return arr.length > 0 ? Math.min(1, sum / (arr.length * 140)) : 0;
+  }
 
   public attachRemoteVoiceStream(peerId: string, stream: MediaStream): void {
     this.init();
@@ -1462,22 +1685,32 @@ export class AudioEngine {
     this.detachRemoteVoiceStream(peerId);
     try {
       const source = this.ctx.createMediaStreamSource(stream);
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 3400;
+      // Chained highpass + lowpass enables both clean 400Hz-2800Hz walkie-talkie bandpass AND ~900Hz wall muffling!
+      const hpFilter = this.ctx.createBiquadFilter();
+      hpFilter.type = 'highpass';
+      hpFilter.frequency.value = 60;
+      const lpFilter = this.ctx.createBiquadFilter();
+      lpFilter.type = 'lowpass';
+      lpFilter.frequency.value = 14000;
       const panner = this.ctx.createPanner();
       panner.panningModel = 'HRTF';
-      panner.distanceModel = 'inverse';
-      panner.refDistance = 2.6;
-      panner.maxDistance = 30;
+      panner.distanceModel = 'exponential';
+      panner.refDistance = 4.0;
+      panner.maxDistance = 20.0;
       panner.rolloffFactor = 1.6;
+      const analyser = this.ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.55;
       const gain = this.ctx.createGain();
-      gain.gain.value = 0.85;
-      source.connect(filter);
-      filter.connect(panner);
+      gain.gain.value = 0.9;
+      source.connect(hpFilter);
+      hpFilter.connect(lpFilter);
+      lpFilter.connect(analyser);
+      analyser.connect(panner);
       panner.connect(gain);
       gain.connect(this.masterGain);
-      this.voiceNodes.set(peerId, { source, filter, panner, gain });
+      const data = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      this.voiceNodes.set(peerId, { source, hpFilter, lpFilter, panner, gain, analyser, data });
     } catch {
       // ignore unsupported stream
     }
@@ -1498,17 +1731,32 @@ export class AudioEngine {
     node.panner.positionX.setTargetAtTime(x, now, 0.05);
     node.panner.positionY.setTargetAtTime(y, now, 0.05);
     node.panner.positionZ.setTargetAtTime(z, now, 0.05);
+
     if (viaRadio) {
-      node.filter.type = 'bandpass';
-      node.filter.frequency.setTargetAtTime(1450, now, 0.06);
-      node.filter.Q.setTargetAtTime(1.1, now, 0.06);
-      node.gain.gain.setTargetAtTime(distance < 48 ? 0.92 : 0.25, now, 0.06);
+      // 1980s Walkie-Talkie: overrides distance falloff across entire map, strict 400Hz-2800Hz bandpass!
+      node.hpFilter.frequency.setTargetAtTime(400, now, 0.04);
+      node.lpFilter.frequency.setTargetAtTime(2800, now, 0.04);
+      node.panner.refDistance = 500;
+      node.panner.maxDistance = 1000;
+      node.gain.gain.setTargetAtTime(0.92, now, 0.04);
     } else {
-      node.filter.type = 'lowpass';
-      node.filter.frequency.setTargetAtTime(muffled ? 680 : 3800, now, 0.06);
-      node.filter.Q.setTargetAtTime(0.7, now, 0.06);
-      const atten = distance > 28 ? 0 : Math.max(0, 1 - distance / 28);
-      node.gain.gain.setTargetAtTime(atten * (muffled ? 0.55 : 1.0), now, 0.06);
+      // Proximity Voice: full within 4m, smooth exponential falloff 4m-18m, completely muted beyond 20m
+      node.hpFilter.frequency.setTargetAtTime(60, now, 0.05);
+      node.lpFilter.frequency.setTargetAtTime(muffled ? 900 : 14000, now, 0.05);
+      node.panner.refDistance = 4.0;
+      node.panner.maxDistance = 20.0;
+      let atten = 0;
+      if (distance <= 4.0) {
+        atten = 1.0;
+      } else if (distance < 18.0) {
+        const t = (distance - 4.0) / 14.0;
+        atten = Math.pow(1.0 - t, 2.2); // smooth exponential fade into rain
+      } else if (distance <= 20.0) {
+        atten = ((20.0 - distance) / 2.0) * 0.06;
+      } else {
+        atten = 0; // completely muted beyond 20m
+      }
+      node.gain.gain.setTargetAtTime(atten * (muffled ? 0.62 : 1.0), now, 0.06);
     }
   }
 
@@ -1517,7 +1765,9 @@ export class AudioEngine {
     if (!node) return;
     try {
       node.source.disconnect();
-      node.filter.disconnect();
+      node.hpFilter.disconnect();
+      node.lpFilter.disconnect();
+      node.analyser.disconnect();
       node.panner.disconnect();
       node.gain.disconnect();
     } catch {
@@ -1759,12 +2009,255 @@ export class AudioEngine {
     }, 1600);
   }
 
+  /**
+   * Pressurized low-pass sensory deprivation vacuum during hunts or dread events.
+   * vacuum = 0 (open rain/wind) -> 1 (choked 220Hz underwater silence)
+   */
+  public setAmbientVacuum(vacuum: number, instant = false): void {
+    if (!this.ctx || !this.ambientFilter || !this.ambientGain) return;
+    const clamped = Math.max(0, Math.min(1, vacuum));
+    const targetCutoff = 18000 * Math.pow(210 / 18000, clamped);
+    const targetGain = 0.55 * (1 - clamped * 0.58);
+    const now = this.ctx.currentTime;
+    const tc = instant ? 0.03 : 0.35;
+    this.ambientFilter.frequency.setTargetAtTime(targetCutoff, now, tc);
+    this.ambientGain.gain.setTargetAtTime(targetGain, now, tc);
+  }
+
+  /**
+   * Deafening stereo-panned whisper right behind the player's ear after a vacuum snap.
+   */
+  public playBehindEarWhisper(pan = 0.25): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const panner = typeof this.ctx.createStereoPanner === 'function' ? this.ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      panner.connect(this.masterGain);
+    }
+    const dest = panner ?? this.masterGain;
+
+    [0, 0.2, 0.44, 0.72].forEach((offset, i) => {
+      if (!this.ctx || !this.noiseBuffer) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const fStart = i % 2 === 0 ? 1150 : 780;
+      bp.frequency.setValueAtTime(fStart, now + offset);
+      bp.frequency.exponentialRampToValueAtTime(fStart * 0.55, now + offset + 0.26);
+      bp.Q.value = 3.6;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(0.46, now + offset + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.3);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(dest);
+      src.start(now + offset, Math.random() * 1.4, 0.32);
+    });
+    if (panner) {
+      window.setTimeout(() => {
+        try {
+          panner.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 1300);
+    }
+  }
+
+  /**
+   * Distant minor-key corrupted lullaby ("Sa Ugoy ng Duyan"-style wavering hum) echoing from the wrong room.
+   */
+  public playCorruptedLullaby3D(pos: { x: number; y: number; z: number }): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const panner = this.createSpatialPanner(pos, 3.2, 42);
+    const dest: AudioNode = panner ?? this.masterGain;
+    if (panner) panner.connect(this.masterGain);
+
+    // Minor-key haunting cradle melody (descending sighs, slightly detuned)
+    const notes = [
+      { f: 329.63, t: 0, d: 0.72 },
+      { f: 311.13, t: 0.76, d: 0.65 },
+      { f: 261.63, t: 1.45, d: 0.92 },
+      { f: 246.94, t: 2.45, d: 0.68 },
+      { f: 220.0, t: 3.18, d: 1.15 },
+    ];
+    notes.forEach(({ f, t, d }, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const detuneOsc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      detuneOsc.type = 'triangle';
+      const warble = 1 + (i % 2 === 0 ? -0.008 : 0.009);
+      osc.frequency.setValueAtTime(f * warble, now + t);
+      osc.frequency.linearRampToValueAtTime(f * (warble - 0.022), now + t + d);
+      detuneOsc.frequency.setValueAtTime(f * 0.502, now + t);
+      detuneOsc.frequency.linearRampToValueAtTime(f * 0.491, now + t + d);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 640;
+      bp.Q.value = 2.6;
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now + t);
+      g.gain.linearRampToValueAtTime(0.14, now + t + 0.14);
+      g.gain.exponentialRampToValueAtTime(0.001, now + t + d);
+
+      osc.connect(bp);
+      detuneOsc.connect(bp);
+      bp.connect(g);
+      g.connect(dest);
+      osc.start(now + t);
+      detuneOsc.start(now + t);
+      osc.stop(now + t + d + 0.05);
+      detuneOsc.stop(now + t + d + 0.05);
+    });
+
+    if (panner) {
+      window.setTimeout(() => {
+        try {
+          panner.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 4900);
+    }
+  }
+
+  /**
+   * Wet breathing pulse synced to stamina drop (< 55%) or active chase panic.
+   */
+  public playBreathingPulse(intensity: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const clamped = Math.max(0, Math.min(1, intensity));
+    if (clamped < 0.08) return;
+    const now = this.ctx.currentTime;
+
+    const breath = (offset: number, fStart: number, fEnd: number, dur: number, gScale: number) => {
+      if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(fStart, now + offset);
+      bp.frequency.exponentialRampToValueAtTime(fEnd, now + offset + dur);
+      bp.Q.value = 2.1;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(clamped * gScale, now + offset + dur * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(now + offset, Math.random() * 1.2, dur + 0.05);
+    };
+    breath(0, 520, 960, 0.38, 0.14); // inhale
+    breath(0.44, 720, 340, 0.48, 0.18); // wet exhale
+  }
+
+  /** Rising black floodwater surge sealing the bridge or False Victory exit. */
+  public playFloodSurge(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(140, now);
+    lp.frequency.exponentialRampToValueAtTime(620, now + 0.9);
+    lp.frequency.exponentialRampToValueAtTime(180, now + 3.1);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.42, now + 0.7);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, 0, 3.3);
+  }
+
+  /** Brief electrical filament buzz/click as jeepney headlights sputter and die. */
+  public playHeadlightSputter(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(120, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.16);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  /** Warm distant 1924 kundiman piano arpeggio for the 4-second golden candlelight Memory Shift. */
+  public playKundimanPiano(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = [261.63, 311.13, 392.0, 466.16, 392.0, 329.63]; // C minor -> warm nostalgic turn
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.42;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      const osc2 = this.ctx.createOscillator();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(freq * 2, t);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.85);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1150, t);
+      osc.connect(lp);
+      osc2.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc2.start(t);
+      osc.stop(t + 1.9);
+      osc2.stop(t + 1.9);
+    });
+  }
+
+  /** Crackling AM radio emergency alert click-off burst. */
+  public playAmRadioEmergency(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1600, now);
+    bp.Q.value = 3.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, 0.2, 0.7);
+  }
+
   public dispose(): void {
+    this.stopSpeech();
+    this.detachLocalMicAnalyser();
     try {
       this.radioStaticSource?.stop();
       this.voiceNodes.forEach((n) => {
         n.source.disconnect();
-        n.filter.disconnect();
+        n.hpFilter.disconnect();
+        n.lpFilter.disconnect();
+        n.analyser.disconnect();
         n.panner.disconnect();
         n.gain.disconnect();
       });

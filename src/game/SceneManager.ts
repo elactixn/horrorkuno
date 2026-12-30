@@ -74,7 +74,10 @@ interface InteractableNode {
     | 'gasera'
     | 'polaroid'
     | 'elena_locket'
-    | 'npc';
+    | 'npc'
+    | 'am_radio'
+    | 'founding_portrait'
+    | 'cellar_window';
   floor: FloorLevel;
   label: string;
   subtext: string;
@@ -123,6 +126,7 @@ export interface SceneManagerCallbacks {
   onMimicCallTriggered?: (x: number, y: number, z: number, line: string) => void;
   onStatDelta?: (delta: { revives?: number; cluesFound?: number; sanitySample?: number; timesDowned?: number }) => void;
   onChapelComplete?: () => void;
+  onToggleVoiceRequested?: () => void;
   onSanityCollapsed: () => void;
   onPauseRequested: () => void;
 }
@@ -143,12 +147,14 @@ const _dummyEuler = new THREE.Euler();
 const _flashDir = new THREE.Vector3(0, 0, -1);
 const _flashQuat = new THREE.Quaternion();
 const _entityLookTarget = new THREE.Vector3();
-const _nightFogColor = new THREE.Color(0x0e1420);
-const _houseFogColor = new THREE.Color(0x1a140e);
-const _blackoutFogColor = new THREE.Color(0x200b0f);
-const _dawnFogColor = new THREE.Color(0x3a2a1d);
-const _targetFogColor = new THREE.Color(0x0e1420);
-const _nightHemiSky = new THREE.Color(0x1b263b);
+const _nightFogColor = new THREE.Color(0x0d1420); // Act I misty slate blue
+const _act2FogColor = new THREE.Color(0x101722); // Act II cool fog
+const _houseFogColor = new THREE.Color(0x160b0e); // Act III crimson-tinted dusk
+const _blackoutFogColor = new THREE.Color(0x070a0f); // Act IV deep storm charcoal
+const _dawnFogColor = new THREE.Color(0x1c2430); // Act V pale pre-dawn haze
+const _memoryShiftFogColor = new THREE.Color(0x2e1e0f); // 1924 golden candlelight flash
+const _targetFogColor = new THREE.Color(0x0d1420);
+const _nightHemiSky = new THREE.Color(0x1d2a42);
 const _dawnHemiSky = new THREE.Color(0xd99b52);
 const _nightMoon = new THREE.Color(0x6b88b0);
 const _dawnSun = new THREE.Color(0xf5b362);
@@ -306,6 +312,10 @@ export class SceneManager {
   private brazierHoldProgress = 0;
   private chapelHoldoutBellAcc = 0;
   private chapelBellTolls = 0;
+  private chapelBellActiveLocal = false;
+  private chapelBellTimerLocal = 0;
+  private chapelBellLastCrossedToll = 15;
+  private chapelBellCompletedEmitted = false;
   private wellAnimTimer = 0;
   private lastIsolationCheck = 0;
   private isIsolated = false;
@@ -378,6 +388,35 @@ export class SceneManager {
   private rainLines!: THREE.LineSegments;
   private sporePoints!: THREE.Points;
   private radioPos = new THREE.Vector3(-6.2, 0.8, 49.7);
+
+  // GOTY Psychological Horror & Gaslighting state
+  private lightFlickerTimer = 0;
+  private flickerCooldown = 36;
+  private elenaFreezeTimer = 0;
+  private lullabyTimer = 42;
+  private breathAcc = 0;
+  private vacuumLevel = 0;
+  private wasInChase = false;
+  private reflectionSilhouette!: THREE.Group;
+  private reflectionTimer = 0;
+  private chaseIntensity = 0;
+  private breathIntensity = 0;
+  private doorCreakBackTimer = 28;
+
+  // 5-Act Cinematic Horror Flow state & dynamic setpiece refs
+  private jeepneyHeadlightMat: THREE.MeshBasicMaterial | null = null;
+  private jeepneyBeamLight: THREE.SpotLight | null = null;
+  private bridgeFloodMesh: THREE.Mesh | null = null;
+  private falseVictoryFloodMesh: THREE.Mesh | null = null;
+  private act1SequenceTimer = 0;
+  private act1SputterStep = 0;
+  private act1WarningTriggered = false;
+  private wellCapizRevealTimer = 0;
+  private memoryShiftTimer = 0;
+  private lastCrestsSeen = 0;
+  private falseVictoryChecked = false;
+  private zaguanLockTriggered = false;
+  private wellVoiceTimer = 0;
 
   // Entities & Pre-Allocated Ping Pool (zero scene.add/remove during play!)
   private entities: FolkloreEntity[] = [];
@@ -658,6 +697,8 @@ export class SceneManager {
       new THREE.MeshStandardMaterial({
         map: this.textures.wetAsphalt,
         roughnessMap: this.textures.wetAsphaltRough,
+        bumpMap: this.textures.wetAsphaltBump,
+        bumpScale: 0.035,
         roughness: 0.92,
         metalness: 0.14,
       })
@@ -1228,28 +1269,7 @@ export class SceneManager {
       this.scene.add(cloth);
     }
 
-    // Glowing red capiz window grid accents on Bahay na Bato 2nd floor facade
-    const capizGlowMat = new THREE.MeshBasicMaterial({
-      color: 0x9e1c1c,
-      transparent: true,
-      opacity: 0.32,
-    });
-    const mullionMat = new THREE.MeshBasicMaterial({ color: 0x1a1410 });
-    [-6.5, -2.5, 2.5, 6.5].forEach((wx) => {
-      const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.5), capizGlowMat);
-      pane.position.set(wx, 5.5, 13.72);
-      this.scene.add(pane);
-      for (let gx = -0.55; gx <= 0.6; gx += 0.55) {
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.5, 0.04), mullionMat);
-        bar.position.set(wx + gx, 5.5, 13.73);
-        this.scene.add(bar);
-      }
-      for (let gy = -0.45; gy <= 0.5; gy += 0.45) {
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.05, 0.04), mullionMat);
-        bar.position.set(wx, 5.5 + gy, 13.73);
-        this.scene.add(bar);
-      }
-    });
+    // Front facade capiz windows are now built recessed with mullions & bump relief in buildZone3And4And5BahayNaBato().
 
     // Pre-allocated Shadow Dash silhouette (hidden until random doorway scare!)
     this.shadowDashMesh = new THREE.Group();
@@ -1261,6 +1281,18 @@ export class SceneManager {
     this.shadowDashMesh.add(sBody, sHead);
     this.shadowDashMesh.visible = false;
     this.scene.add(this.shadowDashMesh);
+
+    // Pre-allocated Capiz/window reflection silhouette (briefly looms behind the player when looking at glass)
+    this.reflectionSilhouette = new THREE.Group();
+    const rMat = new THREE.MeshBasicMaterial({ color: 0x0b0e12, transparent: true, opacity: 0.62, depthWrite: false });
+    const rBody = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 1.5, 7), rMat);
+    rBody.position.y = 0.78;
+    const rHead = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), rMat);
+    rHead.position.y = 1.68;
+    rHead.rotation.z = 0.55;
+    this.reflectionSilhouette.add(rBody, rHead);
+    this.reflectionSilhouette.visible = false;
+    this.scene.add(this.reflectionSilhouette);
 
     // Lightweight invisible LOS occluder planes for major walls (so gaze raycast respects walls/doors!)
     const occluderMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -1286,110 +1318,353 @@ export class SceneManager {
   // ZONE 1: BRIDGE & WAITING SHED (Chapter 1)
   // =========================================================================
   private buildZone1BridgeAndShed(): void {
-    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x3d2f24, roughness: 0.9 });
-    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughnessMap: this.textures.rustedIronRough, roughness: 0.85, metalness: 0.52 });
-    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.05, roughness: 0.9 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.55, metalness: 0.82 });
-
-    // Collapsed wooden footbridge + caution ropes behind spawn (Z = 56.5)
-    for (let i = -2; i <= 2; i++) {
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.14, 2.2), woodMat);
-      plank.position.set(i * 1.15, i === 0 ? 0.18 : 0.45 - Math.abs(i) * 0.08, 56.2 + (i % 2) * 0.4);
-      plank.rotation.x = i === 0 ? 0.42 : 0.12;
-      this.scene.add(plank);
-    }
-    const ropeMat = new THREE.MeshBasicMaterial({ color: 0xb91c1c });
-    [-2.4, 2.4].forEach((px) => {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.4, 6), woodMat);
-      p.position.set(px, 0.7, 55.2);
-      this.scene.add(p);
+    const woodMat = new THREE.MeshStandardMaterial({
+      map: this.textures.narraWood,
+      bumpMap: this.textures.narraWoodBump,
+      bumpScale: 0.045,
+      color: 0x473628,
+      roughness: 0.88,
     });
-    const rope = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.06, 0.06), ropeMat);
-    rope.position.set(0, 1.1, 55.2);
-    this.scene.add(rope);
+    const darkWoodMat = new THREE.MeshStandardMaterial({
+      map: this.textures.narraWood,
+      bumpMap: this.textures.narraWoodBump,
+      bumpScale: 0.04,
+      color: 0x241911,
+      roughness: 0.9,
+    });
+    const yeroMat = new THREE.MeshStandardMaterial({
+      map: this.textures.rustedIron,
+      roughnessMap: this.textures.rustedIronRough,
+      roughness: 0.82,
+      metalness: 0.56,
+    });
+    const stoneMat = new THREE.MeshStandardMaterial({
+      map: this.textures.adobeStone,
+      bumpMap: this.textures.adobeStoneBump,
+      bumpScale: 0.055,
+      roughness: 0.9,
+    });
+    const chbMat = new THREE.MeshStandardMaterial({
+      map: this.textures.chbPlaster,
+      bumpMap: this.textures.chbPlasterBump,
+      bumpScale: 0.05,
+      roughness: 0.92,
+    });
+    const hazardMat = new THREE.MeshStandardMaterial({
+      map: this.textures.hazardStripe,
+      roughness: 0.86,
+      metalness: 0.06,
+    });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.5, metalness: 0.85 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xb88b32, roughness: 0.36, metalness: 0.88 });
+    const glassDustMat = new THREE.MeshStandardMaterial({
+      color: 0x495462,
+      roughness: 0.28,
+      metalness: 0.22,
+      transparent: true,
+      opacity: 0.58,
+      side: THREE.DoubleSide,
+    });
 
-    // Waiting Shed (-6.2, 0, 49.0) — slanted corrugated tin roof, 4 wooden posts, curb, slat bench, vintage sign, hanging lantern
+    // ── Concrete Provincial Bridge (Z = 50..59) ────────────────────────────
+    const bridgeGroup = new THREE.Group();
+    // Raised cracked concrete bridge deck apron with expansion joints
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.16, 11.2), chbMat);
+    deck.position.set(0, -0.05, 54.6);
+    deck.receiveShadow = true;
+    bridgeGroup.add(deck);
+    // Low weathered curb edges & expansion strips
+    [-3.12, 3.12].forEach((cx) => {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 11.2), stoneMat);
+      curb.position.set(cx, 0.09, 54.6);
+      curb.receiveShadow = true;
+      bridgeGroup.add(curb);
+      // Low concrete parapet walls with stepped caps & yellow/black hazard paint ends
+      const parapet = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.72, 7.6), chbMat);
+      parapet.position.set(cx + (cx > 0 ? 0.14 : -0.14), 0.52, 54.8);
+      parapet.castShadow = !this.isSoftwareGl;
+      parapet.receiveShadow = true;
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 7.8), stoneMat);
+      cap.position.set(cx + (cx > 0 ? 0.14 : -0.14), 0.92, 54.8);
+      bridgeGroup.add(parapet, cap);
+      // Faded yellow/black hazard paint end blocks
+      [51.1, 58.4].forEach((hz) => {
+        const endPost = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.98, 0.54), hazardMat);
+        endPost.position.set(cx + (cx > 0 ? 0.14 : -0.14), 0.49, hz);
+        bridgeGroup.add(endPost);
+      });
+      // Iron pipe drainage scuppers jutting outward along the deck curb
+      [52.6, 54.6, 56.6].forEach((sz) => {
+        const scupper = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.42, 8), ironMat);
+        scupper.rotation.z = Math.PI / 2;
+        scupper.position.set(cx + (cx > 0 ? 0.28 : -0.28), 0.18, sz);
+        bridgeGroup.add(scupper);
+      });
+    });
+    // Dark road expansion joints across bridge deck
+    [51.5, 54.6, 57.6].forEach((jz) => {
+      const joint = new THREE.Mesh(new THREE.BoxGeometry(5.9, 0.02, 0.09), ironMat);
+      joint.position.set(0, 0.036, jz);
+      bridgeGroup.add(joint);
+    });
+    // Collapsed timber barrier planks & warning rope behind spawn (Z = 56.2)
+    for (let i = -2; i <= 2; i++) {
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.12, 1.9), woodMat);
+      plank.position.set(i * 1.15, i === 0 ? 0.18 : 0.42 - Math.abs(i) * 0.08, 56.4 + (i % 2) * 0.35);
+      plank.rotation.x = i === 0 ? 0.38 : 0.12;
+      plank.castShadow = !this.isSoftwareGl;
+      bridgeGroup.add(plank);
+    }
+    const ropeMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.9 });
+    [-2.45, 2.45].forEach((px) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.35, 8), darkWoodMat);
+      p.position.set(px, 0.68, 55.2);
+      bridgeGroup.add(p);
+    });
+    const ropeCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-2.45, 1.08, 55.2),
+      new THREE.Vector3(0, 0.88, 55.25),
+      new THREE.Vector3(2.45, 1.08, 55.2),
+    ]);
+    bridgeGroup.add(new THREE.Mesh(new THREE.TubeGeometry(ropeCurve, 10, 0.032, 6, false), ropeMat));
+    this.scene.add(bridgeGroup);
+
+    // Rising black floodwater plane beneath bridge breach (seals retreat in Act I)
+    this.bridgeFloodMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(46, 14),
+      new THREE.MeshStandardMaterial({ color: 0x050910, roughness: 0.12, metalness: 0.72, transparent: true, opacity: 0.93 })
+    );
+    this.bridgeFloodMesh.rotation.x = -Math.PI / 2;
+    this.bridgeFloodMesh.position.set(0, -0.45, 58.2);
+    this.scene.add(this.bridgeFloodMesh);
+
+    // ── Act I Cold Open Setpiece: Multi-Part Stalled 1984 Philippine Jeepney ──
+    const jeepney = new THREE.Group();
+    jeepney.position.set(2.15, 0, 53.3);
+    jeepney.rotation.y = Math.PI + 0.16;
+    const jeepBodyMat = new THREE.MeshStandardMaterial({ color: 0x5c231c, roughness: 0.56, metalness: 0.38 });
+    const jeepStripeMat = new THREE.MeshStandardMaterial({ color: 0xc29338, roughness: 0.45, metalness: 0.48 });
+    const jeepChromeMat = new THREE.MeshStandardMaterial({ color: 0xb0b8c2, roughness: 0.24, metalness: 0.9 });
+    const jeepRubberMat = new THREE.MeshStandardMaterial({ color: 0x141517, roughness: 0.92, metalness: 0.04 });
+    // Lower chassis frame + axle bars
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.22, 3.85), ironMat);
+    chassis.position.set(0, 0.42, 0.15);
+    // Side passenger skirts with faded gold stripe
+    [-0.82, 0.82].forEach((sx) => {
+      const side = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.62, 2.65), jeepBodyMat);
+      side.position.set(sx, 0.82, -0.45);
+      side.castShadow = !this.isSoftwareGl;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 2.6), jeepStripeMat);
+      stripe.position.set(sx, 0.92, -0.45);
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 2.2), woodMat);
+      bench.position.set(sx * 0.72, 0.76, -0.45);
+      const fender = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.72), jeepChromeMat);
+      fender.position.set(sx * 1.02, 0.74, 1.15);
+      jeepney.add(side, stripe, bench, fender);
+    });
+    // Floor deck & rear step bumper
+    const jFloor = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.1, 2.65), woodMat);
+    jFloor.position.set(0, 0.56, -0.45);
+    const rearStep = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.08, 0.28), jeepChromeMat);
+    rearStep.position.set(0, 0.4, -1.9);
+    // Classic rounded nose hood + engine cowling
+    const hoodBase = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.54, 1.26), jeepBodyMat);
+    hoodBase.position.set(0, 0.88, 1.46);
+    hoodBase.castShadow = !this.isSoftwareGl;
+    const hoodCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.69, 0.69, 1.24, 12, 1, false, 0, Math.PI), jeepBodyMat);
+    hoodCrown.rotation.z = Math.PI / 2;
+    hoodCrown.rotation.y = Math.PI / 2;
+    hoodCrown.scale.set(0.26, 1, 1);
+    hoodCrown.position.set(0, 1.15, 1.46);
+    // Slatted vertical chrome grille bars & twin bumpers
+    const grilleFrame = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.44, 0.09), jeepChromeMat);
+    grilleFrame.position.set(0, 0.86, 2.09);
+    for (let gx = -0.46; gx <= 0.46; gx += 0.15) {
+      const slat = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.36, 6), ironMat);
+      slat.position.set(gx, 0.86, 2.13);
+      jeepney.add(slat);
+    }
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.14), jeepChromeMat);
+    bumper.position.set(0, 0.48, 2.18);
+    // Angled dusty split windshield + frame + wipers
+    const windshieldFrame = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.62, 0.07), jeepChromeMat);
+    windshieldFrame.position.set(0, 1.54, 0.86);
+    windshieldFrame.rotation.x = -0.18;
+    const windshieldGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.52, 0.48), glassDustMat);
+    windshieldGlass.position.set(0, 1.54, 0.9);
+    windshieldGlass.rotation.x = -0.18;
+    [-0.36, 0.36].forEach((wx) => {
+      const wiper = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.32, 0.02), ironMat);
+      wiper.position.set(wx, 1.46, 0.92);
+      wiper.rotation.set(-0.18, 0, -0.35);
+      jeepney.add(wiper);
+    });
+    // Roof canopy + stainless luggage rack rails + rear grab handles
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.12, 2.75), yeroMat);
+    roof.position.set(0, 2.04, -0.42);
+    roof.castShadow = !this.isSoftwareGl;
+    [-0.78, 0.78].forEach((rx) => {
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.45, 6), jeepChromeMat);
+      rail.rotation.x = Math.PI / 2;
+      rail.position.set(rx, 2.19, -0.42);
+      jeepney.add(rail);
+      [-1.55, -0.42, 0.7].forEach((rz) => {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.16, 6), jeepChromeMat);
+        post.position.set(rx, 2.12, rz);
+        jeepney.add(post);
+      });
+    });
+    [[-0.82, -1.72], [0.82, -1.72], [-0.82, -0.45], [0.82, -0.45], [-0.82, 0.74], [0.82, 0.74]].forEach(([px, pz]) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.98, 8), ironMat);
+      p.position.set(px, 1.54, pz);
+      jeepney.add(p);
+    });
+    // 4 rubber tires + steel rims & chrome hubcaps seated flush
+    [[-0.9, -1.08], [0.9, -1.08], [-0.9, 1.15], [0.9, 1.15]].forEach(([wx, wz]) => {
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.37, 0.24, 16), jeepRubberMat);
+      tire.rotation.z = Math.PI / 2;
+      tire.position.set(wx, 0.37, wz);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.26, 12), jeepChromeMat);
+      hub.rotation.z = Math.PI / 2;
+      hub.position.set(wx, 0.37, wz);
+      jeepney.add(tire, hub);
+    });
+    // Headlights (sputter twice and die in Act I Cold Open) & dim red taillights
+    this.jeepneyHeadlightMat = new THREE.MeshBasicMaterial({ color: 0xffdf99 });
+    [-0.58, 0.58].forEach((hx) => {
+      const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.09, 12), jeepChromeMat);
+      bezel.rotation.x = Math.PI / 2;
+      bezel.position.set(hx, 0.88, 2.09);
+      const hl = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.1, 12), this.jeepneyHeadlightMat!);
+      hl.rotation.x = Math.PI / 2;
+      hl.position.set(hx, 0.88, 2.11);
+      const tail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.09, 0.05),
+        new THREE.MeshBasicMaterial({ color: 0x6e1414 })
+      );
+      tail.position.set(hx * 1.15, 0.62, -1.8);
+      jeepney.add(bezel, hl, tail);
+    });
+    jeepney.add(chassis, jFloor, rearStep, hoodBase, hoodCrown, grilleFrame, bumper, windshieldFrame, windshieldGlass, roof);
+    groundToSurface(jeepney, 0.03);
+    this.scene.add(jeepney);
+    this.addCollider('stalled_jeepney', 'exterior', 2.15, 53.3, 2.1, 4.1);
+
+    this.jeepneyBeamLight = new THREE.SpotLight(0xffcf82, 8.5, 22, Math.PI / 4.8, 0.65, 1.4);
+    this.jeepneyBeamLight.position.set(2.15, 1.0, 51.1);
+    this.jeepneyBeamLight.target.position.set(1.0, 0.1, 42.0);
+    this.jeepneyBeamLight.castShadow = false;
+    this.scene.add(this.jeepneyBeamLight, this.jeepneyBeamLight.target);
+
+    // ── Provincial Waiting Shed (Silungan: -6.2, 0, 49.0) ────────────────────
     const waitGroup = new THREE.Group();
     waitGroup.position.set(-6.2, 0, 49.0);
-    // Concrete curb pad
-    const wCurb = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 4.1), stoneMat);
-    wCurb.position.set(0, 0.06, 0);
-    wCurb.receiveShadow = true;
-    // Flaking concrete half-back wall
-    const wBack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.55, 3.8), stoneMat);
-    wBack.position.set(-1.12, 1.28, 0);
+    // Concrete plinth pad with beveled step edge
+    const wPad = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.12, 4.25), chbMat);
+    wPad.position.set(0, 0.06, 0);
+    wPad.receiveShadow = true;
+    // Half back hollow-block wall with flaking plaster & moss skirt
+    const wBack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.55, 3.85), chbMat);
+    wBack.position.set(-1.12, 1.32, 0);
     wBack.castShadow = !this.isSoftwareGl;
     wBack.receiveShadow = true;
-    // 4 Wooden support posts
-    [
-      [-1.0, -1.75],
-      [-1.0, 1.75],
-      [1.0, -1.75],
-      [1.0, 1.75],
-    ].forEach(([px, pz]) => {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 2.6, 8), woodMat);
-      col.position.set(px, 1.3, pz);
+    const wPlinth = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 3.92), stoneMat);
+    wPlinth.position.set(-1.12, 0.19, 0);
+    // 4 Concrete-footed timber support posts
+    [[-1.0, -1.78], [-1.0, 1.78], [1.0, -1.78], [1.0, 1.78]].forEach(([px, pz]) => {
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.32, 0.28), stoneMat);
+      foot.position.set(px, 0.2, pz);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.082, 2.48, 8), darkWoodMat);
+      col.position.set(px, 1.56, pz);
       col.castShadow = !this.isSoftwareGl;
-      waitGroup.add(col);
+      waitGroup.add(foot, col);
     });
-    // Wooden slat bench (top exactly at y = 0.52)
-    const wBenchLegL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.44, 0.14), woodMat);
-    wBenchLegL.position.set(-0.56, 0.22, -1.25);
+    // Wooden slat bench (TOP EXACTLY at y = 0.52 for Lola's Watch & Telegram!)
+    const wBenchLegL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.38, 0.14), darkWoodMat);
+    wBenchLegL.position.set(-0.56, 0.31, -1.25);
     const wBenchLegR = wBenchLegL.clone();
     wBenchLegR.position.z = 1.25;
     for (let s = 0; s < 3; s++) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 3.25), woodMat);
-      slat.position.set(-0.76 + s * 0.2, 0.49, 0);
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.055, 3.3), woodMat);
+      slat.position.set(-0.76 + s * 0.2, 0.4925, 0);
       slat.receiveShadow = true;
       waitGroup.add(slat);
     }
-    // Slanted corrugated tin roof (yeroMat) with fascia trim
-    const wRoof = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.1, 4.35), yeroMat);
-    wRoof.position.set(0.05, 2.62, 0);
-    wRoof.rotation.z = -0.14;
+    // Discarded wet folded 1984 newspaper resting flush on bench
+    const wetPaper = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.36, 0.28),
+      new THREE.MeshStandardMaterial({ map: this.textures.newspaperPage, roughness: 0.78 })
+    );
+    wetPaper.rotation.set(-Math.PI / 2, 0, 0.28);
+    wetPaper.position.set(-0.54, 0.526, -0.35);
+    // Sloped overhanging corrugated GI roof + ribs + wooden fascia + rain gutter
+    const wRoof = new THREE.Mesh(new THREE.BoxGeometry(2.95, 0.08, 4.55), yeroMat);
+    wRoof.position.set(0.08, 2.74, 0);
+    wRoof.rotation.z = -0.15;
     wRoof.castShadow = !this.isSoftwareGl;
     wRoof.receiveShadow = true;
-    // Corrugation ribs across the tin roof
-    for (let r = -1.9; r <= 1.9; r += 0.38) {
-      const rib = new THREE.Mesh(new THREE.BoxGeometry(2.82, 0.03, 0.06), yeroMat);
-      rib.position.set(0.05, 2.68, r);
-      rib.rotation.z = -0.14;
+    for (let r = -2.0; r <= 2.0; r += 0.36) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(2.92, 0.035, 0.055), yeroMat);
+      rib.position.set(0.08, 2.79, r);
+      rib.rotation.z = -0.15;
       waitGroup.add(rib);
     }
-    // Vintage green/yellow 1980s "WAITING SHED" sign mounted on front eaves facing the road
+    const wFascia = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.18, 4.58), darkWoodMat);
+    wFascia.position.set(1.52, 2.5, 0);
+    const wGutter = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 4.6, 8), ironMat);
+    wGutter.rotation.x = Math.PI / 2;
+    wGutter.position.set(1.6, 2.42, 0);
+    // Painted "STOP · BRGY. 4" signboard
     const shedSignMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.75, 0.52),
-      new THREE.MeshStandardMaterial({ map: this.textures.shedSign, roughness: 0.72, metalness: 0.18 })
+      new THREE.PlaneGeometry(1.85, 0.56),
+      new THREE.MeshStandardMaterial({ map: this.textures.shedSign, roughness: 0.72, metalness: 0.16 })
     );
     shedSignMesh.rotation.y = Math.PI / 2;
-    shedSignMesh.position.set(1.48, 2.38, 0);
-    // Hanging rusted lantern inside eaves
+    shedSignMesh.position.set(1.58, 2.38, 0);
+    // Hanging rusted bulb lantern inside eaves with wire cage
     const lanChain = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.38, 6), ironMat);
-    lanChain.position.set(0.42, 2.38, 0.9);
-    const lanCap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.1, 8), yeroMat);
-    lanCap.position.set(0.42, 2.18, 0.9);
+    lanChain.position.set(0.42, 2.48, 0.9);
+    const lanCap = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.1, 8), yeroMat);
+    lanCap.position.set(0.42, 2.26, 0.9);
     const lanGlass = new THREE.Mesh(
       new THREE.CylinderGeometry(0.075, 0.065, 0.16, 8),
-      new THREE.MeshStandardMaterial({ color: 0xffb85c, emissive: 0xff8c2b, emissiveIntensity: 0.9, roughness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: 0xffb85c, emissive: 0xff8c2b, emissiveIntensity: 0.95, roughness: 0.3 })
     );
-    lanGlass.position.set(0.42, 2.08, 0.9);
-    // Flickering 1980s AM radio grounded flush on bench corner (top at y = 0.52)
+    lanGlass.position.set(0.42, 2.16, 0.9);
+    // Flickering 1984 AM radio grounded flush on bench corner (y = 0.52)
     const radioBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.22, 0.18, 0.32),
-      new THREE.MeshStandardMaterial({ color: 0x3a2a1a, roughness: 0.65, metalness: 0.2 })
+      new THREE.MeshStandardMaterial({ color: 0x3a2a1a, roughness: 0.65, metalness: 0.22 })
     );
     radioBox.position.set(-0.56, 0.61, 1.15);
+    const radioAnt = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.36, 4), ironMat);
+    radioAnt.position.set(-0.62, 0.86, 1.06);
+    radioAnt.rotation.z = -0.22;
     const radioDial = new THREE.Mesh(
       new THREE.BoxGeometry(0.02, 0.055, 0.15),
-      new THREE.MeshStandardMaterial({ color: 0xffc86b, emissive: 0xd97706, emissiveIntensity: 0.85 })
+      new THREE.MeshStandardMaterial({ color: 0xffc86b, emissive: 0xd97706, emissiveIntensity: 0.9 })
     );
     radioDial.position.set(-0.44, 0.63, 1.15);
-    waitGroup.add(wCurb, wBack, wBenchLegL, wBenchLegR, wRoof, shedSignMesh, lanChain, lanCap, lanGlass, radioBox, radioDial);
+    waitGroup.add(
+      wPad, wBack, wPlinth, wBenchLegL, wBenchLegR, wetPaper, wRoof, wFascia, wGutter,
+      shedSignMesh, lanChain, lanCap, lanGlass, radioBox, radioAnt, radioDial
+    );
     this.scene.add(waitGroup);
     this.addCollider('wait_back', 'exterior', -7.3, 49.0, 0.4, 3.8);
 
-    // Streetlamp Pole positioned cleanly outside the Waiting Shed roof overhang with curved gooseneck arm over the road
-    const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.13, 5.2, 8), woodMat);
+    this.interactables.push({
+      id: 'am_radio',
+      kind: 'am_radio',
+      floor: 'exterior',
+      label: 'Silence 1984 AM Radio (DZSI)',
+      subtext: 'Emergency evacuation broadcast crackling through the rain',
+      position: new THREE.Vector3(-6.64, 0.72, 50.15),
+      radius: 2.8,
+      mesh: radioBox,
+    });
+
+    // Streetlamp pole outside Waiting Shed eaves with curved bracket over asphalt
+    const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.13, 5.2, 8), darkWoodMat);
     lampPole.position.set(-3.55, 2.6, 48.0);
     lampPole.castShadow = !this.isSoftwareGl;
     const lampArm = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.07, 0.07), ironMat);
@@ -1403,70 +1678,115 @@ export class SceneManager {
     bulb.position.set(-2.75, 4.9, 48.0);
     this.scene.add(lampPole, lampArm, lampHood, bulb);
 
-    // Shuttered Sari-Sari Store (East side: 11.5, 0, 49.5) — wooden awning, shelves + snack jars, dusty window, slatted shutter
+    // ── Mang Kiko's Sari-Sari Store (East: 11.5, 0, 49.5) ───────────────────
     const sariGroup = new THREE.Group();
     sariGroup.position.set(11.5, 0, 49.5);
-    const sFloor = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.1, 4.8), stoneMat);
-    sFloor.position.set(0, 0.05, 0);
-    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.05, 4.8), stoneMat);
-    sBack.position.set(2.1, 1.52, 0);
-    const sN = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.05, 0.3), stoneMat);
-    sN.position.set(0, 1.52, -2.25);
-    const sS = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.05, 0.3), stoneMat);
-    sS.position.set(0, 1.52, 2.25);
-    const sRoof = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.16, 5.5), yeroMat);
-    sRoof.position.set(0, 3.12, 0);
+    const sPlinth = new THREE.Mesh(new THREE.BoxGeometry(4.65, 0.16, 5.05), stoneMat);
+    sPlinth.position.set(0, 0.08, 0);
+    sPlinth.receiveShadow = true;
+    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.15, 4.8), chbMat);
+    sBack.position.set(2.1, 1.65, 0);
+    const sN = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.15, 0.3), chbMat);
+    sN.position.set(0, 1.65, -2.25);
+    const sS = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.15, 0.3), chbMat);
+    sS.position.set(0, 1.65, 2.25);
+    // Corner concrete pilasters
+    [[-2.05, -2.25], [-2.05, 2.25], [2.05, -2.25], [2.05, 2.25]].forEach(([px, pz]) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.38, 3.25, 0.38), stoneMat);
+      pil.position.set(px, 1.68, pz);
+      sariGroup.add(pil);
+    });
+    // Sloped overhanging corrugated roof + wooden fascia + gutter
+    const sRoof = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.14, 5.75), yeroMat);
+    sRoof.position.set(0, 3.3, 0);
+    sRoof.rotation.z = 0.06;
     sRoof.castShadow = !this.isSoftwareGl;
-    // Slanted protruding wooden front awning
-    const sAwning = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.08, 4.7), yeroMat);
-    sAwning.position.set(-2.55, 2.52, 0);
+    const sFascia = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 5.8), darkWoodMat);
+    sFascia.position.set(-2.52, 3.12, 0);
+    // Protruding front corrugated awning on angled iron brackets
+    const sAwning = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.08, 4.9), yeroMat);
+    sAwning.position.set(-2.75, 2.58, 0);
     sAwning.rotation.z = 0.24;
-    [-1.95, 1.95].forEach((az) => {
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.08, 0.08), woodMat);
-      brace.position.set(-2.25, 2.22, az);
+    [-2.0, 2.0].forEach((az) => {
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.06, 0.06), ironMat);
+      brace.position.set(-2.35, 2.26, az);
       brace.rotation.z = 0.65;
       sariGroup.add(brace);
     });
-    // Dusty side window with wooden grille bars on north wall
-    const winPane = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.3, 0.9),
-      new THREE.MeshStandardMaterial({ color: 0x3a424d, roughness: 0.4, metalness: 0.2, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+    // Painted "MANG KIKO'S SARI-SARI" header signboard
+    const sariSignMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.8, 0.68),
+      new THREE.MeshStandardMaterial({ map: this.textures.sariSign, roughness: 0.72 })
     );
-    winPane.position.set(0.2, 1.75, -2.41);
+    sariSignMesh.rotation.y = -Math.PI / 2;
+    sariSignMesh.position.set(-2.62, 3.04, 0);
+    // Front lower concrete counter base + rehas wire security grille framing top half
+    const frontWallLow = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.9, 4.2), chbMat);
+    frontWallLow.position.set(-2.05, 0.5, 0);
+    // Interior recessed dusty side window with iron grille bars
+    const winPane = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.9), glassDustMat);
+    winPane.position.set(0.2, 1.78, -2.41);
     for (let gx = -0.45; gx <= 0.46; gx += 0.3) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.9, 0.05), ironMat);
-      bar.position.set(0.2 + gx, 1.75, -2.43);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.92, 0.045), ironMat);
+      bar.position.set(0.2 + gx, 1.78, -2.43);
       sariGroup.add(bar);
     }
-    // Wooden counter (top flush at y = 0.90)
-    const sCounter = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.9, 3.6), woodMat);
-    sCounter.position.set(0.8, 0.45, 0);
+    // Wooden counter (TOP EXACTLY at y = 0.90 for Bolt Cutters & Storekeeper Note!)
+    const sCounter = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.82, 3.65), woodMat);
+    sCounter.position.set(0.8, 0.49, 0);
     sCounter.receiveShadow = true;
-    // Interior back shelves stocked with muted glass snack jars & tins
-    const jarColors = [0x8b3a2e, 0x3f5e42, 0x9b7a38, 0x455a73];
-    for (let sy = 1.15; sy <= 2.15; sy += 0.5) {
-      const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.06, 3.8), woodMat);
+    // Customer wooden stool outside counter
+    const stoolTop = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.05, 10), woodMat);
+    stoolTop.position.set(-0.95, 0.48, -0.8);
+    const stoolLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.14, 0.46, 8), darkWoodMat);
+    stoolLeg.position.set(-0.95, 0.23, -0.8);
+    // Interior back shelves stocked with jars, tin cans & bottled sodas
+    const jarColors = [0x8b3a2e, 0x3f5e42, 0x9b7a38, 0x455a73, 0x6e4f38];
+    for (let sy = 1.15; sy <= 2.15; sy += 0.48) {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.055, 3.85), woodMat);
       shelf.position.set(1.76, sy, 0);
       sariGroup.add(shelf);
-      for (let j = 0; j < 6; j++) {
-        const jar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.08, 0.085, 0.22, 8),
-          new THREE.MeshStandardMaterial({ color: jarColors[(j + Math.round(sy * 3)) % jarColors.length], roughness: 0.45, metalness: 0.2 })
+      for (let j = 0; j < 7; j++) {
+        const isBottle = j % 3 === 1;
+        const prop = new THREE.Mesh(
+          isBottle
+            ? new THREE.CylinderGeometry(0.045, 0.055, 0.26, 8)
+            : new THREE.CylinderGeometry(0.075, 0.08, 0.2, 8),
+          new THREE.MeshStandardMaterial({
+            color: jarColors[(j + Math.round(sy * 3)) % jarColors.length],
+            roughness: isBottle ? 0.22 : 0.45,
+            metalness: isBottle ? 0.12 : 0.35,
+          })
         );
-        jar.position.set(1.72, sy + 0.14, -1.45 + j * 0.58);
-        sariGroup.add(jar);
+        prop.position.set(1.72, sy + (isBottle ? 0.15 : 0.13), -1.56 + j * 0.52);
+        sariGroup.add(prop);
       }
     }
-    // Sliding slatted steel roll-up shutter
-    const shutterGroup = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 4.2), yeroMat);
+    // Hanging colorful sachet strips dangling under awning front
+    const sachetColors = [0xb91c1c, 0xc29828, 0x2f6b47, 0x2b5a8a];
+    for (let s = 0; s < 5; s++) {
+      for (let p = 0; p < 3; p++) {
+        const packet = new THREE.Mesh(
+          new THREE.BoxGeometry(0.02, 0.16, 0.11),
+          new THREE.MeshStandardMaterial({ color: sachetColors[(s + p) % sachetColors.length], roughness: 0.55 })
+        );
+        packet.position.set(-2.22, 2.25 - p * 0.19, -1.4 + s * 0.7);
+        sariGroup.add(packet);
+      }
+    }
+    // Sliding slatted steel roll-up shutter (kept as Mesh root for smooth damp animation!)
+    const shutterGroup = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.55, 4.2), yeroMat);
     shutterGroup.position.set(-1.95, 1.35, 0);
-    for (let sl = -1.1; sl <= 1.1; sl += 0.22) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.04, 4.18), ironMat);
+    for (let sl = -1.1; sl <= 1.1; sl += 0.2) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 4.18), ironMat);
       slat.position.set(-0.01, sl, 0);
       shutterGroup.add(slat);
     }
     this.sariShutterMesh = shutterGroup;
-    sariGroup.add(sFloor, sBack, sN, sS, sRoof, sAwning, winPane, sCounter, this.sariShutterMesh);
+    sariGroup.add(
+      sPlinth, sBack, sN, sS, sRoof, sFascia, sAwning, sariSignMesh,
+      frontWallLow, winPane, sCounter, stoolTop, stoolLeg, this.sariShutterMesh
+    );
     this.scene.add(sariGroup);
 
     this.addCollider('sari_back', 'exterior', 13.6, 49.5, 0.4, 4.8);
@@ -1485,64 +1805,59 @@ export class SceneManager {
       mesh: this.sariShutterMesh,
     });
 
-    // Barrio Archway Gate (Z = 42.5) — flaking arched concrete pillars, weathered wooden signboard, rusted iron double-gate + chain + brass padlock
-    const brassPadlockMat = new THREE.MeshStandardMaterial({ color: 0xb88b32, roughness: 0.42, metalness: 0.85 });
+    // ── Barrio Archway Gate (Z = 42.5) ──────────────────────────────────────
     [-3.3, 3.3].forEach((ax) => {
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.48, 1.15), stoneMat);
-      plinth.position.set(ax, 0.24, 42.5);
-      const p = new THREE.Mesh(new THREE.BoxGeometry(0.82, 3.85, 0.82), stoneMat);
-      p.position.set(ax, 2.38, 42.5);
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.52, 1.22), stoneMat);
+      plinth.position.set(ax, 0.26, 42.5);
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.84, 3.85, 0.84), chbMat);
+      p.position.set(ax, 2.42, 42.5);
       p.castShadow = !this.isSoftwareGl;
       p.receiveShadow = true;
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.24, 1.08), stoneMat);
-      cap.position.set(ax, 4.38, 42.5);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.26, 1.16), stoneMat);
+      cap.position.set(ax, 4.42, 42.5);
       this.scene.add(plinth, p, cap);
     });
-    // Overhead concrete arch lintel + wooden "BARRIO SAN ISIDRO" signboard
-    const archTop = new THREE.Mesh(new THREE.BoxGeometry(7.7, 0.62, 0.72), stoneMat);
-    archTop.position.set(0, 4.48, 42.5);
-    const archCrown = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.42, 0.68), stoneMat);
-    archCrown.position.set(0, 4.95, 42.5);
+    const archTop = new THREE.Mesh(new THREE.BoxGeometry(7.9, 0.64, 0.78), chbMat);
+    archTop.position.set(0, 4.5, 42.5);
+    const archCrown = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.46, 0.72), stoneMat);
+    archCrown.position.set(0, 5.02, 42.5);
     const barrioSignMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.3, 1.05),
-      new THREE.MeshStandardMaterial({ map: this.textures.barrioSign, roughness: 0.82, metalness: 0.08 })
+      new THREE.PlaneGeometry(4.35, 1.08),
+      new THREE.MeshStandardMaterial({ map: this.textures.barrioSign, roughness: 0.8, metalness: 0.08 })
     );
-    barrioSignMesh.position.set(0, 4.58, 42.9);
+    barrioSignMesh.position.set(0, 4.6, 42.92);
     const barrioSignBack = barrioSignMesh.clone();
     barrioSignBack.rotation.y = Math.PI;
-    barrioSignBack.position.set(0, 4.58, 42.1);
+    barrioSignBack.position.set(0, 4.6, 42.08);
     this.scene.add(archTop, archCrown, barrioSignMesh, barrioSignBack);
 
-    // Rusted iron double-gate bars + chain + brass padlock (hidden as one Group when cut!)
     const gateGroup = new THREE.Group();
     gateGroup.position.set(0, 0, 42.5);
-    // Horizontal cross rails
-    [0.4, 1.5, 2.5].forEach((ry) => {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.08, 0.09), ironMat);
+    [0.35, 1.48, 2.58].forEach((ry) => {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(5.82, 0.08, 0.09), ironMat);
       rail.position.set(0, ry, 0);
       gateGroup.add(rail);
     });
-    // Vertical iron pickets across double gate
-    for (let bx = -2.7; bx <= 2.75; bx += 0.32) {
+    for (let bx = -2.7; bx <= 2.75; bx += 0.3) {
       if (Math.abs(bx) < 0.08) continue;
-      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 2.75, 6), ironMat);
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.78, 6), ironMat);
       bar.position.set(bx, 1.4, 0);
-      gateGroup.add(bar);
+      const spear = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.16, 4), ironMat);
+      spear.position.set(bx, 2.86, 0);
+      gateGroup.add(bar, spear);
     }
-    // Center meeting posts
     [-0.08, 0.08].forEach((cx) => {
-      const mp = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.85, 0.12), ironMat);
-      mp.position.set(cx, 1.42, 0);
+      const mp = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.9, 0.12), ironMat);
+      mp.position.set(cx, 1.45, 0);
       gateGroup.add(mp);
     });
-    // Wrapped rusted iron chain links across the center + hanging brass padlock
     for (let ci = -3; ci <= 3; ci++) {
-      const link = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.02, 6, 10), yeroMat);
+      const link = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.022, 6, 10), yeroMat);
       link.position.set(ci * 0.09, 1.46 + Math.abs(ci) * 0.015, 0.13);
       link.rotation.y = ci % 2 === 0 ? 0 : Math.PI / 2;
       gateGroup.add(link);
     }
-    const lockBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.08), brassPadlockMat);
+    const lockBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.08), brassMat);
     lockBody.position.set(0, 1.24, 0.17);
     const lockShackle = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.018, 6, 12, Math.PI), ironMat);
     lockShackle.position.set(0, 1.35, 0.17);
@@ -1589,81 +1904,335 @@ export class SceneManager {
   // ZONE 2: THE DEAD PLAZA & THREE TRIALS (Chapter 2)
   // =========================================================================
   private buildZone2DeadPlaza(): void {
-    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.055, roughness: 0.9 });
-    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x3d2f24, roughness: 0.9 });
-    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughnessMap: this.textures.rustedIronRough, roughness: 0.85, metalness: 0.52 });
+    const stoneMat = new THREE.MeshStandardMaterial({
+      map: this.textures.adobeStone,
+      bumpMap: this.textures.adobeStoneBump,
+      bumpScale: 0.055,
+      roughness: 0.9,
+    });
+    const chbMat = new THREE.MeshStandardMaterial({
+      map: this.textures.chbPlaster,
+      bumpMap: this.textures.chbPlasterBump,
+      bumpScale: 0.05,
+      roughness: 0.92,
+    });
+    const mintMat = new THREE.MeshStandardMaterial({
+      map: this.textures.outpostPlaster,
+      bumpMap: this.textures.chbPlasterBump,
+      bumpScale: 0.04,
+      roughness: 0.9,
+    });
+    const woodMat = new THREE.MeshStandardMaterial({
+      map: this.textures.narraWood,
+      bumpMap: this.textures.narraWoodBump,
+      bumpScale: 0.045,
+      color: 0x3f2f22,
+      roughness: 0.86,
+    });
+    const darkWoodMat = new THREE.MeshStandardMaterial({
+      map: this.textures.narraWood,
+      bumpMap: this.textures.narraWoodBump,
+      bumpScale: 0.04,
+      color: 0x241911,
+      roughness: 0.9,
+    });
+    const sawaliMat = new THREE.MeshStandardMaterial({
+      map: this.textures.sawaliWeave,
+      bumpMap: this.textures.sawaliWeaveBump,
+      bumpScale: 0.045,
+      roughness: 0.92,
+    });
+    const yeroMat = new THREE.MeshStandardMaterial({
+      map: this.textures.rustedIron,
+      roughnessMap: this.textures.rustedIronRough,
+      roughness: 0.82,
+      metalness: 0.56,
+    });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.5, metalness: 0.84 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc29843, roughness: 0.35, metalness: 0.86 });
+    const chapelFloorMat = new THREE.MeshStandardMaterial({
+      map: this.textures.porcelainTile,
+      bumpMap: this.textures.adobeStoneBump,
+      bumpScale: 0.03,
+      roughness: 0.8,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x5c7280,
+      roughness: 0.25,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+    });
 
-    // 1. Barangay Outpost (East: 12.5, 0, 33.5)
+    // ── Dead Plaza Ring & Weathered Bangkito Benches ────────────────────────
+    const plazaRing = new THREE.Mesh(
+      new THREE.CylinderGeometry(5.6, 5.8, 0.06, 24),
+      chbMat
+    );
+    plazaRing.position.set(13.2, 0.03, 22.8);
+    plazaRing.receiveShadow = true;
+    this.scene.add(plazaRing);
+
+    [[8.8, 25.4, Math.PI * 0.25], [8.8, 20.2, -Math.PI * 0.25]].forEach(([bx, bz, ry]) => {
+      const bench = new THREE.Group();
+      bench.position.set(bx, 0, bz);
+      bench.rotation.y = ry;
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.06, 0.42), woodMat);
+      top.position.y = 0.46;
+      const l1 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.44, 0.36), darkWoodMat);
+      l1.position.set(-0.56, 0.22, 0);
+      const l2 = l1.clone();
+      l2.position.x = 0.56;
+      bench.add(top, l1, l2);
+      groundToSurface(bench, 0.04);
+      this.scene.add(bench);
+    });
+
+    // ── 1. Barangay Tanod Outpost (East: 12.5, 0, 33.5) ────────────────────
     const op = new THREE.Group();
     op.position.set(12.5, 0, 33.5);
-    const opBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.1, 5.2), stoneMat);
-    opBack.position.set(2.3, 1.55, 0);
-    const opN = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.1, 0.32), stoneMat);
-    opN.position.set(0, 1.55, -2.5);
-    const opS = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.1, 0.32), stoneMat);
-    opS.position.set(0, 1.55, 2.5);
-    const opRoof = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.2, 5.8), yeroMat);
-    opRoof.position.set(0, 3.2, 0);
-    const opDesk = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.88, 2.6), woodMat);
-    opDesk.position.set(0.8, 0.44, 0);
+    const opPad = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.12, 5.6), stoneMat);
+    opPad.position.set(0, 0.06, 0);
+    opPad.receiveShadow = true;
+    const opBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.1, 5.2), mintMat);
+    opBack.position.set(2.3, 1.62, 0);
+    const opN = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.1, 0.32), mintMat);
+    opN.position.set(0, 1.62, -2.5);
+    const opS = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.1, 0.32), mintMat);
+    opS.position.set(0, 1.62, 2.5);
+    // Corner pilasters
+    [[-2.25, -2.5], [-2.25, 2.5], [2.25, -2.5], [2.25, 2.5]].forEach(([px, pz]) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.38, 3.22, 0.38), chbMat);
+      pil.position.set(px, 1.66, pz);
+      op.add(pil);
+    });
+    // Louvered jalousie glass window on north wall
+    const jalFrame = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.95, 0.36), darkWoodMat);
+    jalFrame.position.set(0.2, 1.85, -2.5);
+    op.add(jalFrame);
+    for (let j = -0.32; j <= 0.34; j += 0.13) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.09, 0.04), glassMat);
+      slat.position.set(0.2, 1.85 + j, -2.5);
+      slat.rotation.x = 0.55;
+      op.add(slat);
+    }
+    // Sloped overhanging corrugated tin roof + wooden fascia + painted sign
+    const opRoof = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.14, 6.2), yeroMat);
+    opRoof.position.set(0, 3.26, 0);
+    opRoof.rotation.z = 0.07;
+    opRoof.castShadow = !this.isSoftwareGl;
+    const opSignMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.4, 0.62),
+      new THREE.MeshStandardMaterial({ map: this.textures.outpostSign, roughness: 0.72 })
+    );
+    opSignMesh.rotation.y = -Math.PI / 2;
+    opSignMesh.position.set(-2.52, 2.86, 0);
+    // Furnished interior: wooden desk (TOP EXACTLY at y = 0.88 for Outpost Key & Logbook!)
+    const opDesk = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.8, 2.6), woodMat);
+    opDesk.position.set(0.8, 0.48, 0);
+    opDesk.receiveShadow = true;
+    // Open ledger, ceramic mug, rotary phone & manila folders on desk
+    const ledger = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.04, 0.44),
+      new THREE.MeshStandardMaterial({ color: 0x3b4d3f, roughness: 0.88 })
+    );
+    ledger.position.set(0.75, 0.9, -0.35);
+    const mug = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.045, 0.1, 10),
+      new THREE.MeshStandardMaterial({ color: 0xd4cfc2, roughness: 0.35 })
+    );
+    mug.position.set(0.95, 0.93, 0.25);
+    const phoneBase = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.11, 0.18),
+      new THREE.MeshStandardMaterial({ color: 0x161618, roughness: 0.45 })
+    );
+    phoneBase.position.set(1.02, 0.935, -0.92);
+    const phoneHandset = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.24), ironMat);
+    phoneHandset.position.set(1.02, 1.0, -0.92);
+    // Wooden chair behind desk
+    const chSeat = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.46), woodMat);
+    chSeat.position.set(1.62, 0.5, 0);
+    const chBackRest = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.55, 0.44), woodMat);
+    chBackRest.position.set(1.82, 0.78, 0);
+    // Wall corkboard with pinned missing-persons flyers
+    const cork = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.82, 1.25),
+      new THREE.MeshStandardMaterial({ color: 0x6e5134, roughness: 0.92 })
+    );
+    cork.position.set(2.1, 1.92, -0.5);
+    for (let f = 0; f < 3; f++) {
+      const flyer = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.24, 0.32),
+        new THREE.MeshStandardMaterial({ map: this.textures.paperNote, roughness: 0.85 })
+      );
+      flyer.rotation.y = -Math.PI / 2;
+      flyer.position.set(2.06, 1.98 + (f % 2) * -0.14, -0.82 + f * 0.32);
+      op.add(flyer);
+    }
+    // Cold flickering hanging fluorescent tube fixture
+    const fluoHousing = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 1.25), ironMat);
+    fluoHousing.position.set(0.1, 2.95, 0);
+    const fluoTube = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 1.15, 8),
+      new THREE.MeshBasicMaterial({ color: 0xcffafe })
+    );
+    fluoTube.rotation.x = Math.PI / 2;
+    fluoTube.position.set(0.1, 2.88, 0);
+    // Small flickering gasera kerosene lamp outside doorway for Mang Ernesto
+    const gasBase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.16, 10), brassMat);
+    gasBase.position.set(-2.15, 0.2, 1.45);
+    const gasGlass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.045, 0.16, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffc86b, emissive: 0xd97706, emissiveIntensity: 1.0 })
+    );
+    gasGlass.position.set(-2.15, 0.36, 1.45);
+    // Hinged framed wooden door (pivot preserved for scare animation!)
     this.outpostDoorPivot = new THREE.Group();
-    this.outpostDoorPivot.position.set(-2.2, 0, -1.2);
-    const opDoor = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.4, 1.4), woodMat);
-    opDoor.position.set(0, 1.2, 0.7);
-    this.outpostDoorPivot.add(opDoor);
-    op.add(opBack, opN, opS, opRoof, opDesk, this.outpostDoorPivot);
+    this.outpostDoorPivot.position.set(-2.2, 0.08, -1.2);
+    const opDoor = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.38, 1.38), woodMat);
+    opDoor.position.set(0, 1.19, 0.69);
+    const opKnob = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), brassMat);
+    opKnob.position.set(-0.1, 1.02, 1.2);
+    this.outpostDoorPivot.add(opDoor, opKnob);
+    op.add(
+      opPad, opBack, opN, opS, opRoof, opSignMesh, opDesk, ledger, mug, phoneBase, phoneHandset,
+      chSeat, chBackRest, cork, fluoHousing, fluoTube, gasBase, gasGlass, this.outpostDoorPivot
+    );
     this.scene.add(op);
     this.addCollider('op_back', 'exterior', 14.8, 33.5, 0.5, 5.2);
     this.addCollider('op_n', 'exterior', 12.5, 31.0, 4.6, 0.5);
     this.addCollider('op_s', 'exterior', 12.5, 36.0, 4.6, 0.5);
 
-    // 2. Old Stone Chapel (West: -13.2, 0, 29.0) — 3 unlit candles + Matchbox + Chapel Key drop
+    // ── 2. Old Stone Chapel / Ermita (West: -13.2, 0, 29.0) ──────────────────
     const ch = new THREE.Group();
     ch.position.set(-13.2, 0, 29.0);
-    const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.45, 4.0, 7.6), stoneMat);
-    chBack.position.set(-3.0, 2.0, 0);
-    const chN = new THREE.Mesh(new THREE.BoxGeometry(6.2, 3.8, 0.45), stoneMat);
-    chN.position.set(0, 1.9, -3.6);
-    const chS = new THREE.Mesh(new THREE.BoxGeometry(6.2, 3.8, 0.45), stoneMat);
-    chS.position.set(0, 1.9, 3.6);
-    const chRoof = new THREE.Mesh(new THREE.ConeGeometry(5.6, 2.4, 4), stoneMat);
-    chRoof.position.set(0, 4.9, 0);
-    chRoof.rotation.y = Math.PI / 4;
-    const chAltar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.05, 2.8), stoneMat);
-    chAltar.position.set(-2.0, 0.52, 0);
-    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.3, 0.12), woodMat);
-    crossV.position.set(-2.5, 1.85, 0);
-    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.72), woodMat);
-    crossH.position.set(-2.5, 2.15, 0);
-    const bell = new THREE.Mesh(
-      new THREE.ConeGeometry(0.32, 0.55, 10),
-      new THREE.MeshStandardMaterial({ color: 0x3b3224, roughness: 0.6, metalness: 0.75 })
+    // Checkerboard aged stone floor slab
+    const chFloor = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.14, 7.6), chapelFloorMat);
+    chFloor.position.set(0, 0.07, 0);
+    chFloor.receiveShadow = true;
+    const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 4.2, 7.8), stoneMat);
+    chBack.position.set(-3.1, 2.1, 0);
+    const chN = new THREE.Mesh(new THREE.BoxGeometry(6.4, 4.0, 0.48), stoneMat);
+    chN.position.set(0, 2.0, -3.65);
+    const chS = new THREE.Mesh(new THREE.BoxGeometry(6.4, 4.0, 0.48), stoneMat);
+    chS.position.set(0, 2.0, 3.65);
+    // Front facade framing arched entrance + corner buttresses
+    [-2.35, 2.35].forEach((fz) => {
+      const fWall = new THREE.Mesh(new THREE.BoxGeometry(0.46, 4.0, 2.9), stoneMat);
+      fWall.position.set(3.05, 2.0, fz);
+      const butt = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.8, 0.65), stoneMat);
+      butt.position.set(3.38, 1.4, fz * 1.48);
+      ch.add(fWall, butt);
+    });
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.48, 1.25, 2.2), stoneMat);
+    lintel.position.set(3.05, 3.38, 0);
+    // Propped-open double arched wooden chapel doors with iron hinges
+    [-1.02, 1.02].forEach((dz) => {
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.55, 0.96), darkWoodMat);
+      door.position.set(3.26, 1.32, dz * 1.32);
+      door.rotation.y = dz > 0 ? 0.85 : -0.85;
+      ch.add(door);
+    });
+    // Recessed circular rose window above doorway + triangular Spanish pediment & cross
+    const roseRing = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.08, 8, 18), stoneMat);
+    roseRing.rotation.y = Math.PI / 2;
+    roseRing.position.set(3.32, 3.55, 0);
+    const roseGlass = new THREE.Mesh(
+      new THREE.CircleGeometry(0.58, 16),
+      new THREE.MeshStandardMaterial({
+        map: this.textures.capizAmber,
+        emissive: 0x7c4514,
+        emissiveIntensity: 0.5,
+        roughness: 0.4,
+      })
     );
-    bell.position.set(2.4, 4.1, 0);
-    const pew = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.55, 2.4), woodMat);
-    pew.position.set(1.2, 0.28, 2.3);
-    ch.add(chBack, chN, chS, chRoof, chAltar, crossV, crossH, bell, pew);
+    roseGlass.rotation.y = Math.PI / 2;
+    roseGlass.position.set(3.34, 3.55, 0);
+    const pediment = new THREE.Mesh(new THREE.ConeGeometry(4.6, 2.0, 4), stoneMat);
+    pediment.position.set(0, 5.05, 0);
+    pediment.rotation.y = Math.PI / 4;
+    pediment.castShadow = !this.isSoftwareGl;
+    const pedCrossV = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.15, 0.1), ironMat);
+    pedCrossV.position.set(3.12, 6.25, 0);
+    const pedCrossH = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.62), ironMat);
+    pedCrossH.position.set(3.12, 6.48, 0);
+    // Side open Belfry Tower (Kampanaryo) on north corner housing suspended bronze bell
+    const belfryBase = new THREE.Mesh(new THREE.BoxGeometry(1.7, 4.4, 1.7), stoneMat);
+    belfryBase.position.set(2.35, 2.2, -4.3);
+    [[-0.65, -0.65], [0.65, -0.65], [-0.65, 0.65], [0.65, 0.65]].forEach(([bx, bz]) => {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.8, 0.28), stoneMat);
+      col.position.set(2.35 + bx, 5.2, -4.3 + bz);
+      ch.add(col);
+    });
+    const belfryCap = new THREE.Mesh(new THREE.ConeGeometry(1.45, 1.15, 4), yeroMat);
+    belfryCap.position.set(2.35, 6.65, -4.3);
+    belfryCap.rotation.y = Math.PI / 4;
+    const bellBeam = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.16, 0.18), darkWoodMat);
+    bellBeam.position.set(2.35, 5.75, -4.3);
+    const bell = new THREE.Mesh(
+      new THREE.ConeGeometry(0.36, 0.58, 12),
+      new THREE.MeshStandardMaterial({ color: 0x5c472c, roughness: 0.48, metalness: 0.82 })
+    );
+    bell.position.set(2.35, 5.36, -4.3);
+    // Elevated Sanctuary Step + Wooden Altar Table with lace runner + Brass Candlesticks + Crucifix
+    const sancStep = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.18, 6.6), stoneMat);
+    sancStep.position.set(-1.95, 0.18, 0);
+    const chAltar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.92, 2.85), woodMat);
+    chAltar.position.set(-2.0, 0.62, 0);
+    const altarLace = new THREE.Mesh(
+      new THREE.BoxGeometry(1.14, 0.08, 2.9),
+      new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.94 })
+    );
+    altarLace.position.set(-2.0, 1.07, 0);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.55, 0.12), darkWoodMat);
+    crossV.position.set(-2.6, 2.05, 0);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.86), darkWoodMat);
+    crossH.position.set(-2.6, 2.38, 0);
+    // Confessional side desk (top flush at y = 0.85 for Matchbox!)
+    const confDesk = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.78, 1.35), darkWoodMat);
+    confDesk.position.set(-1.6, 0.46, 2.8);
+    // Two rows of dark wooden pews separated by center aisle (back south pew top EXACTLY y = 0.56!)
+    [-1.85, 2.3].forEach((pz) => {
+      [1.4, -0.05].forEach((px) => {
+        const pSeat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.06, 2.15), darkWoodMat);
+        pSeat.position.set(px, 0.53, pz);
+        const pBack = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 2.15), darkWoodMat);
+        pBack.position.set(px + 0.25, 0.78, pz);
+        const pLegL = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.1), darkWoodMat);
+        pLegL.position.set(px, 0.28, pz - 0.92);
+        const pLegR = pLegL.clone();
+        pLegR.position.z = pz + 0.92;
+        ch.add(pSeat, pBack, pLegL, pLegR);
+      });
+    });
+    ch.add(
+      chFloor, chBack, chN, chS, lintel, roseRing, roseGlass, pediment, pedCrossV, pedCrossH,
+      belfryBase, belfryCap, bellBeam, bell, sancStep, chAltar, altarLace, crossV, crossH, confDesk
+    );
     this.scene.add(ch);
     this.addCollider('ch_back', 'exterior', -16.2, 29.0, 0.6, 7.6);
     this.addCollider('ch_n', 'exterior', -13.2, 25.4, 6.2, 0.6);
     this.addCollider('ch_s', 'exterior', -13.2, 32.6, 6.2, 0.6);
 
-    // 3 Unlit Altar Candles
+    // 3 Unlit Altar Candles inside brass holders
     this.chapelCandleFlames = [];
     ['c1', 'c2', 'c3'].forEach((cid, i) => {
       const cz = 28.0 + i * 1.0;
+      const holder = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.08, 10), brassMat);
+      holder.position.set(-15.0, 1.14, cz);
       const body = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.06, 0.065, 0.34, 8),
-        new THREE.MeshStandardMaterial({ color: 0xe6d8b5, roughness: 0.75 })
+        new THREE.CylinderGeometry(0.055, 0.06, 0.3, 8),
+        new THREE.MeshStandardMaterial({ color: 0xe8dcc0, roughness: 0.75 })
       );
-      body.position.set(-15.0, 1.22, cz);
+      body.position.set(-15.0, 1.3, cz);
       const flame = new THREE.Mesh(
         new THREE.SphereGeometry(0.055, 8, 8),
         new THREE.MeshBasicMaterial({ color: 0xffa838 })
       );
-      flame.position.set(-15.0, 1.44, cz);
+      flame.position.set(-15.0, 1.5, cz);
       flame.visible = false;
-      this.scene.add(body, flame);
+      this.scene.add(holder, body, flame);
       this.chapelCandleFlames.push(flame);
 
       this.interactables.push({
@@ -1681,18 +2250,12 @@ export class SceneManager {
     // Hidden Chapel Key (drops visible once 3 candles lit)
     const ckGroup = new THREE.Group();
     ckGroup.position.set(-15.0, 1.15, 29.0);
-    ckGroup.add(
-      new THREE.Mesh(
-        new THREE.TorusGeometry(0.11, 0.026, 8, 12),
-        new THREE.MeshStandardMaterial({ color: 0xc99c46, roughness: 0.35, metalness: 0.85 })
-      ),
-      makeGlowHalo(0xd99b52, 0.38)
-    );
+    ckGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.026, 8, 12), brassMat), makeGlowHalo(0xd99b52, 0.38));
     ckGroup.visible = false;
     this.scene.add(ckGroup);
     this.chapelKeyNode = {
       id: 'chapel_key_drop',
-      kind: 'crank_fuse', // reference overridden in sync
+      kind: 'crank_fuse',
       floor: 'exterior',
       label: 'Chapel Key',
       subtext: 'Unlocks the Tool Shed',
@@ -1702,34 +2265,63 @@ export class SceneManager {
       consumed: true,
     };
 
-    // 3. Dry Well Courtyard (East: 13.2, 0, 22.8) — generous 3.0m radius around well + raised rim
+    // ── 3. Dry Stone Well with A-Frame, Windlass & Crank (13.2, 0, 22.8) ────
     const wellGroup = new THREE.Group();
-    const wellRing = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.15, 1.25, 1.0, 14),
-      stoneMat
-    );
-    wellRing.position.set(13.2, 0.5, 22.8);
-    const wellCap = new THREE.Mesh(
-      new THREE.TorusGeometry(1.16, 0.14, 8, 16),
-      stoneMat
-    );
+    const wellRing = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 1.28, 1.02, 16), stoneMat);
+    wellRing.position.set(13.2, 0.51, 22.8);
+    wellRing.castShadow = !this.isSoftwareGl;
+    const wellCap = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.14, 8, 18), stoneMat);
     wellCap.rotation.x = Math.PI / 2;
-    wellCap.position.set(13.2, 1.0, 22.8);
-    const wellPostL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.5, 0.14), woodMat);
-    wellPostL.position.set(12.15, 1.65, 22.8);
-    const wellPostR = wellPostL.clone();
-    wellPostR.position.x = 14.25;
-    const wellCrossbar = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.14, 0.14), woodMat);
-    wellCrossbar.position.set(13.2, 2.38, 22.8);
-    const wellRoof = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.1, 1.35), yeroMat);
-    wellRoof.position.set(13.2, 2.55, 22.8);
-    wellRoof.rotation.x = 0.12;
-    this.wellBucketMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.22, 0.36, 10),
-      yeroMat
+    wellCap.position.set(13.2, 1.02, 22.8);
+    // Dark shaft interior plane
+    const wellDark = new THREE.Mesh(
+      new THREE.CircleGeometry(1.04, 16),
+      new THREE.MeshBasicMaterial({ color: 0x050608 })
     );
+    wellDark.rotation.x = -Math.PI / 2;
+    wellDark.position.set(13.2, 0.96, 22.8);
+    // Twin timber A-frame uprights + cross braces + horizontal windlass roller & iron crank
+    [-1.12, 1.12].forEach((ox) => {
+      const fLeg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.65, 0.11), darkWoodMat);
+      fLeg.position.set(13.2 + ox, 1.68, 22.58);
+      fLeg.rotation.x = 0.22;
+      const bLeg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.65, 0.11), darkWoodMat);
+      bLeg.position.set(13.2 + ox, 1.68, 23.02);
+      bLeg.rotation.x = -0.22;
+      wellGroup.add(fLeg, bLeg);
+    });
+    const windlass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.13, 0.13, 2.35, 10),
+      woodMat
+    );
+    windlass.rotation.z = Math.PI / 2;
+    windlass.position.set(13.2, 1.92, 22.8);
+    // Coiled hemp rope around windlass roller + iron crank handle
+    const ropeCoil = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.165, 0.165, 0.48, 10),
+      new THREE.MeshStandardMaterial({ color: 0x7b6344, roughness: 0.95 })
+    );
+    ropeCoil.rotation.z = Math.PI / 2;
+    ropeCoil.position.set(13.2, 1.92, 22.8);
+    const crankArm = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.36, 0.05), ironMat);
+    crankArm.position.set(14.44, 2.08, 22.8);
+    const crankGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.22, 6), woodMat);
+    crankGrip.rotation.z = Math.PI / 2;
+    crankGrip.position.set(14.54, 2.24, 22.8);
+    // Pitched corrugated hood roof
+    const wellRoofF = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.09, 0.92), yeroMat);
+    wellRoofF.position.set(13.2, 2.66, 23.16);
+    wellRoofF.rotation.x = 0.46;
+    const wellRoofB = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.09, 0.92), yeroMat);
+    wellRoofB.position.set(13.2, 2.66, 22.44);
+    wellRoofB.rotation.x = -0.46;
+    // Suspended galvanized iron bucket
+    this.wellBucketMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.21, 0.36, 12), yeroMat);
     this.wellBucketMesh.position.set(13.2, 1.65, 22.8);
-    wellGroup.add(wellRing, wellCap, wellPostL, wellPostR, wellCrossbar, wellRoof, this.wellBucketMesh);
+    const bucketBail = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.018, 6, 12, Math.PI), ironMat);
+    bucketBail.position.set(0, 0.16, 0);
+    this.wellBucketMesh.add(bucketBail);
+    wellGroup.add(wellRing, wellCap, wellDark, windlass, ropeCoil, crankArm, crankGrip, wellRoofF, wellRoofB, this.wellBucketMesh);
     this.scene.add(wellGroup);
     this.addCollider('dry_well', 'exterior', 13.2, 22.8, 2.2, 2.2);
 
@@ -1744,17 +2336,14 @@ export class SceneManager {
       mesh: wellRing,
     });
 
-    // Generator Fuel Can (appears flush on the well ledge after bucket rises!)
+    // Generator Fuel Can (flush on well rim y = 1.12 once unlocked)
     const fuelGroup = new THREE.Group();
     fuelGroup.position.set(12.25, 1.0, 22.8);
     const jerryCan = new THREE.Mesh(
       new THREE.BoxGeometry(0.32, 0.44, 0.22),
-      new THREE.MeshStandardMaterial({ color: 0x7c201b, roughness: 0.6, metalness: 0.35 })
+      new THREE.MeshStandardMaterial({ color: 0x7c201b, roughness: 0.56, metalness: 0.38 })
     );
-    const jerryCap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.05, 0.08, 8),
-      new THREE.MeshStandardMaterial({ color: 0x262320, roughness: 0.45, metalness: 0.8 })
-    );
+    const jerryCap = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.08, 8), ironMat);
     jerryCap.position.set(0.07, 0.26, 0);
     fuelGroup.add(jerryCan, jerryCap, makeGlowHalo(0xd97706, 0.38));
     groundToSurface(fuelGroup, 1.12);
@@ -1773,17 +2362,11 @@ export class SceneManager {
     };
     this.interactables.push(this.fuelCanNode);
 
-    // Elena's Tarnished Locket (appears flush beside the Fuel Can on the well ledge!)
+    // Elena's Tarnished Locket (flush on well ledge y = 1.12 once unlocked)
     const locketGroup = new THREE.Group();
     locketGroup.position.set(13.2, 1.12, 23.9);
-    const locketRim = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.11, 0.04, 14),
-      new THREE.MeshStandardMaterial({ color: 0x9c824c, roughness: 0.42, metalness: 0.82 })
-    );
-    const locketChain = new THREE.Mesh(
-      new THREE.TorusGeometry(0.13, 0.012, 6, 14),
-      new THREE.MeshStandardMaterial({ color: 0x73623e, roughness: 0.5, metalness: 0.78 })
-    );
+    const locketRim = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.04, 14), brassMat);
+    const locketChain = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.012, 6, 14), brassMat);
     locketChain.rotation.x = Math.PI / 2;
     locketChain.position.z = -0.09;
     locketGroup.add(locketRim, locketChain, makeGlowHalo(0xd4a038, 0.3));
@@ -1803,32 +2386,67 @@ export class SceneManager {
     };
     this.interactables.push(this.locketNode);
 
-    // 4. Tool Shed (West: -12.5, 0, 19.5)
+    // ── 4. Weathered Tool Shed / Bodega (West: -12.5, 0, 19.5) ──────────────
     const ts = new THREE.Group();
     ts.position.set(-12.5, 0, 19.5);
-    const tsBack = new THREE.Mesh(new THREE.BoxGeometry(0.25, 2.6, 3.8), yeroMat);
-    tsBack.position.set(-1.6, 1.3, 0);
-    const tsNorth = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.6, 0.25), yeroMat);
-    tsNorth.position.set(0, 1.3, -1.8);
-    const tsSouth = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.6, 0.25), yeroMat);
-    tsSouth.position.set(0, 1.3, 1.8);
-    const tsRoof = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.14, 4.3), yeroMat);
-    tsRoof.position.set(0, 2.7, 0);
-    ts.add(tsBack, tsNorth, tsSouth, tsRoof);
+    const tsFloor = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.1, 4.0), chbMat);
+    tsFloor.position.set(0, 0.05, 0);
+    const tsBack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.75, 3.85), sawaliMat);
+    tsBack.position.set(-1.6, 1.42, 0);
+    const tsNorth = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.75, 0.24), yeroMat);
+    tsNorth.position.set(0, 1.42, -1.8);
+    const tsSouth = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.75, 0.24), yeroMat);
+    tsSouth.position.set(0, 1.42, 1.8);
+    const tsRoof = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.12, 4.5), yeroMat);
+    tsRoof.position.set(0.1, 2.86, 0);
+    tsRoof.rotation.z = -0.1;
+    // Wooden workbench, pegboard, jerry can, stacked crates & coiled garden hose
+    const wb = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.8, 2.4), woodMat);
+    wb.position.set(-1.0, 0.48, 0);
+    const peg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.9, 1.8), darkWoodMat);
+    peg.position.set(-1.42, 1.55, 0);
+    const crate1 = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.52, 0.65), woodMat);
+    crate1.position.set(0.6, 0.34, -1.25);
+    const crate2 = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 0.55), woodMat);
+    crate2.position.set(0.6, 0.81, -1.25);
+    const bodegaCan = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.42, 0.18),
+      new THREE.MeshStandardMaterial({ color: 0x7c201b, roughness: 0.62, metalness: 0.38 })
+    );
+    bodegaCan.position.set(-0.92, 1.09, 0.85);
+    const hose = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32, 0.045, 6, 16),
+      new THREE.MeshStandardMaterial({ color: 0x2a452d, roughness: 0.8 })
+    );
+    hose.rotation.x = Math.PI / 2;
+    hose.position.set(0.45, 0.13, 1.15);
+    ts.add(tsFloor, tsBack, tsNorth, tsSouth, tsRoof, wb, peg, crate1, crate2, bodegaCan, hose);
     this.scene.add(ts);
     this.addCollider('ts_back', 'exterior', -14.1, 19.5, 0.4, 3.8);
 
-    // 5. Bahay na Bato Diesel Generator (6.8, 0, 19.5)
+    // ── 5. Detailed Diesel Gate Generator (6.8, 0, 19.5) ────────────────────
     const genGroup = new THREE.Group();
     genGroup.position.set(6.8, 0, 19.5);
-    const genBody = new THREE.Mesh(
-      new THREE.BoxGeometry(1.5, 0.95, 0.95),
-      new THREE.MeshStandardMaterial({ color: 0x54221c, roughness: 0.62, metalness: 0.45 })
+    const genPad = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.14, 1.45), chbMat);
+    genPad.position.set(0, 0.07, 0);
+    const genSkid = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.14, 1.02), ironMat);
+    genSkid.position.set(0, 0.21, 0);
+    const genBlock = new THREE.Mesh(
+      new THREE.BoxGeometry(1.38, 0.72, 0.82),
+      new THREE.MeshStandardMaterial({ color: 0x5c201b, roughness: 0.56, metalness: 0.48 })
     );
-    genBody.position.set(0, 0.5, 0);
-    genGroup.add(genBody, makeGlowHalo(0xd97706, 0.72));
+    genBlock.position.set(-0.08, 0.64, 0);
+    const genTank = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.95, 10), yeroMat);
+    genTank.rotation.z = Math.PI / 2;
+    genTank.position.set(-0.1, 1.16, 0);
+    const genExhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.78, 8), ironMat);
+    genExhaust.position.set(0.56, 1.25, -0.25);
+    const genWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.08, 12), brassMat);
+    genWheel.rotation.z = Math.PI / 2;
+    genWheel.position.set(0.66, 0.64, 0.18);
+    genGroup.add(genPad, genSkid, genBlock, genTank, genExhaust, genWheel, makeGlowHalo(0xd97706, 0.78));
     this.scene.add(genGroup);
-    this.addCollider('generator', 'exterior', 6.8, 19.5, 1.6, 1.1);
+    this.addCollider('generator', 'exterior', 6.8, 19.5, 1.8, 1.3);
     this.interactables.push({
       id: 'generator',
       kind: 'generator',
@@ -1848,26 +2466,93 @@ export class SceneManager {
   // ZONES 3, 4 & 5: MULTI-FLOOR BAHAY NA BATO (Ground 0m, Upper +4.2m, Basement -1.8m)
   // =========================================================================
   private buildZone3And4And5BahayNaBato(): void {
-    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.06, roughness: 0.9, metalness: 0.05 });
-    const narraMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.045, roughness: 0.74, metalness: 0.08 });
-    const floorMat = new THREE.MeshStandardMaterial({ map: this.textures.floorPlanks, bumpMap: this.textures.floorPlanksBump, bumpScale: 0.04, roughness: 0.62, metalness: 0.08 });
+    const stoneMat = new THREE.MeshStandardMaterial({
+      map: this.textures.adobeStone,
+      bumpMap: this.textures.adobeStoneBump,
+      bumpScale: 0.06,
+      roughness: 0.9,
+      metalness: 0.05,
+    });
+    const narraMat = new THREE.MeshStandardMaterial({
+      map: this.textures.narraWood,
+      bumpMap: this.textures.narraWoodBump,
+      bumpScale: 0.045,
+      roughness: 0.72,
+      metalness: 0.08,
+    });
+    const frameDarkMat = new THREE.MeshStandardMaterial({ color: 0x1d140f, roughness: 0.84 });
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: this.textures.floorPlanks,
+      bumpMap: this.textures.floorPlanksBump,
+      bumpScale: 0.04,
+      roughness: 0.6,
+      metalness: 0.08,
+    });
+    const machucaMat = new THREE.MeshStandardMaterial({
+      map: this.textures.machucaTile,
+      bumpMap: this.textures.machucaTileBump,
+      bumpScale: 0.025,
+      roughness: 0.55,
+      metalness: 0.1,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const solihiyaMat = new THREE.MeshStandardMaterial({
+      map: this.textures.solihiyaWeave,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
     const capizMat = new THREE.MeshStandardMaterial({
       map: this.textures.capizRed,
+      bumpMap: this.textures.capizBump,
+      bumpScale: 0.035,
       emissive: 0x7f1d1d,
       emissiveMap: this.textures.capizRed,
       emissiveIntensity: 1.35,
-      roughness: 0.4,
+      roughness: 0.38,
     });
-    const roofMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughnessMap: this.textures.rustedIronRough, color: 0x241c18, roughness: 0.88, metalness: 0.45 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.55, metalness: 0.82 });
+    const capizAmberMat = new THREE.MeshStandardMaterial({
+      map: this.textures.capizAmber,
+      bumpMap: this.textures.capizBump,
+      bumpScale: 0.035,
+      emissive: 0x994c14,
+      emissiveMap: this.textures.capizAmber,
+      emissiveIntensity: 0.82,
+      roughness: 0.38,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({
+      map: this.textures.rustedIron,
+      roughnessMap: this.textures.rustedIronRough,
+      color: 0x261e1a,
+      roughness: 0.84,
+      metalness: 0.5,
+    });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.52, metalness: 0.84 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xb68a3e, roughness: 0.34, metalness: 0.88 });
+    const laceMat = new THREE.MeshStandardMaterial({ color: 0xd9d1be, roughness: 0.94, side: THREE.DoubleSide });
+    const cushionMat = new THREE.MeshStandardMaterial({ color: 0xbca987, roughness: 0.9 });
+    const mossMat = new THREE.MeshStandardMaterial({ color: 0x273222, roughness: 0.95 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x8ea4b8,
+      roughness: 0.14,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
 
-    // Ground floor slab
+    // Ground floor structural slab + heritage Machuca tile inlay in Zaguan entry hall
     const gFloor = new THREE.Mesh(new THREE.BoxGeometry(26, 0.14, 28), floorMat);
     gFloor.position.set(0, 0.0, 0);
     gFloor.receiveShadow = true;
-    this.scene.add(gFloor);
+    const zaguanTiles = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 17.5), machucaMat);
+    zaguanTiles.rotation.x = -Math.PI / 2;
+    zaguanTiles.position.set(0, 0.075, 5.2);
+    zaguanTiles.receiveShadow = true;
+    this.scene.add(gFloor, zaguanTiles);
 
-    // Upper floor slab (+4.2m) with cutout over the Grand Staircase (X: 1.8..4.4, Z: -6.5..1.5)
+    // Upper floor slab (+4.2m) with stairwell cutout (X: 1.8..4.4, Z: -6.5..1.5)
     const uSlabW = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.22, 28), floorMat);
     uSlabW.position.set(-5.6, 4.1, 0);
     const uSlabE = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.22, 28), floorMat);
@@ -1878,45 +2563,37 @@ export class SceneManager {
     uSlabS.position.set(3.1, 4.1, 7.75);
     this.scene.add(uSlabW, uSlabE, uSlabN, uSlabS);
 
-    // Pitched overhanging corrugated galvanized tin roof with dark wooden eaves, gutters & weathered rust
+    // Pitched overhanging corrugated GI hip roof with eaves fascia, gutters & corner downspouts
     const roofGroup = new THREE.Group();
     const hipRoof = new THREE.Mesh(new THREE.ConeGeometry(23.8, 5.4, 4), roofMat);
     hipRoof.position.set(0, 10.95, 0);
     hipRoof.rotation.y = Math.PI / 4;
     hipRoof.castShadow = !this.isSoftwareGl;
     roofGroup.add(hipRoof);
-    // Wooden eaves fascia & dark rainwater gutters around overhanging roof perimeter
-    const eaveMat = new THREE.MeshStandardMaterial({ color: 0x201610, roughness: 0.9 });
-    const gutterMat = new THREE.MeshStandardMaterial({ color: 0x3a2e26, roughness: 0.78, metalness: 0.55 });
-    const eaveF = new THREE.Mesh(new THREE.BoxGeometry(31.4, 0.34, 0.28), eaveMat);
+    const eaveF = new THREE.Mesh(new THREE.BoxGeometry(31.4, 0.34, 0.28), frameDarkMat);
     eaveF.position.set(0, 8.22, 15.6);
     const eaveB = eaveF.clone();
     eaveB.position.z = -15.6;
-    const eaveL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 31.4), eaveMat);
+    const eaveL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 31.4), frameDarkMat);
     eaveL.position.set(-15.6, 8.22, 0);
     const eaveR = eaveL.clone();
     eaveR.position.x = 15.6;
+    const gutterMat = new THREE.MeshStandardMaterial({ color: 0x3a2e26, roughness: 0.72, metalness: 0.58 });
     const gutterF = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 31.6, 8), gutterMat);
     gutterF.rotation.z = Math.PI / 2;
     gutterF.position.set(0, 8.05, 15.72);
     const gutterB = gutterF.clone();
     gutterB.position.z = -15.72;
     roofGroup.add(eaveF, eaveB, eaveL, eaveR, gutterF, gutterB);
+    // Corner vertical rainwater downspouts
+    [[-13.4, 14.2], [13.4, 14.2], [-13.4, -14.2], [13.4, -14.2]].forEach(([dx, dz]) => {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 8.15, 8), gutterMat);
+      pipe.position.set(dx, 4.08, dz);
+      roofGroup.add(pipe);
+    });
     this.scene.add(roofGroup);
 
-    // Architectural Exterior Facade: overhanging 2nd-floor narra skirt, carved corbels, mullioned capiz & ventanillas
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xb68a3e, roughness: 0.38, metalness: 0.85 });
-    const mossMat = new THREE.MeshStandardMaterial({ color: 0x273222, roughness: 0.95 });
-    const capizAmberMat = new THREE.MeshStandardMaterial({
-      map: this.textures.capizRed,
-      color: 0xd9a268,
-      emissive: 0x994c14,
-      emissiveIntensity: 0.72,
-      roughness: 0.42,
-    });
-    const frameDarkMat = new THREE.MeshStandardMaterial({ color: 0x1d140f, roughness: 0.86 });
-
-    // Overhanging 2nd-floor dark narra sill band projecting slightly outward (+0.52m) over carved wooden corbels
+    // Overhanging 2nd-floor dark narra sill band + carved double-stepped wooden corbels
     const overhangF = new THREE.Mesh(new THREE.BoxGeometry(27.2, 0.38, 1.05), narraMat);
     overhangF.position.set(0, 4.18, 14.32);
     const overhangL = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.38, 29.2), narraMat);
@@ -1924,7 +2601,6 @@ export class SceneManager {
     const overhangR = overhangL.clone();
     overhangR.position.x = 13.32;
     this.scene.add(overhangF, overhangL, overhangR);
-
     for (let cx = -12; cx <= 12; cx += 2.4) {
       const corbel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.52, 0.62), frameDarkMat);
       corbel.position.set(cx, 3.74, 14.42);
@@ -1942,7 +2618,7 @@ export class SceneManager {
       this.scene.add(pil, moss);
     });
 
-    // Arched zaguan carriage doorway frame + brass knockers + stone steps
+    // Arched zaguan carriage doorway frame + brass knockers + stone steps + hanging rusted Parol star lantern
     const archTop = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.3, 8, 16, Math.PI), stoneMat);
     archTop.position.set(0, 3.25, 14.32);
     const keystone = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.72, 0.42), stoneMat);
@@ -1953,30 +2629,35 @@ export class SceneManager {
       knocker.position.set(kx, 1.52, 14.16);
       this.scene.add(knocker);
     });
-    // Stone front steps + hanging wrought-iron porch lantern
     for (let s = 0; s < 3; s++) {
       const step = new THREE.Mesh(new THREE.BoxGeometry(5.2 - s * 0.4, 0.16, 0.55), stoneMat);
       step.position.set(0, 0.08 + (2 - s) * 0.14, 14.65 + s * 0.52);
       step.receiveShadow = true;
       this.scene.add(step);
     }
+    // Hanging wrought-iron porch lantern + faded crimson-amber Filipino Parol star lantern
     const porchChain = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.55, 6), ironMat);
     porchChain.position.set(0, 3.68, 14.95);
-    const porchCage = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.14, 0.34, 6, 1, true),
-      ironMat
-    );
+    const porchCage = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.34, 6, 1, true), ironMat);
     porchCage.position.set(0, 3.28, 14.95);
-    const porchBulb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.09, 8, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffc66e })
-    );
+    const porchBulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffc66e }));
     porchBulb.position.set(0, 3.28, 14.95);
     const porchHalo = makeGlowHalo(0xffb454, 0.95);
     porchHalo.position.set(0, 3.24, 14.95);
     this.scene.add(porchChain, porchCage, porchBulb, porchHalo);
+    // Five-pointed hanging Parol beneath balcony eaves
+    const parolGroup = new THREE.Group();
+    parolGroup.position.set(-2.35, 3.45, 14.88);
+    const parolRing = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.022, 6, 16), frameDarkMat);
+    const parolStar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.28, 0.06, 5),
+      new THREE.MeshStandardMaterial({ color: 0xb83828, emissive: 0x7c2015, emissiveIntensity: 0.65, roughness: 0.7 })
+    );
+    parolStar.rotation.x = Math.PI / 2;
+    parolGroup.add(parolRing, parolStar);
+    this.scene.add(parolGroup);
 
-    // Wraparound 2nd-floor wooden balcony railing on front overhang
+    // Wraparound 2nd-floor wooden balcony railing
     const balRail = new THREE.Mesh(new THREE.BoxGeometry(26.6, 0.12, 0.14), frameDarkMat);
     balRail.position.set(0, 5.2, 14.78);
     this.scene.add(balRail);
@@ -1986,7 +2667,7 @@ export class SceneManager {
       this.scene.add(baluster);
     }
 
-    // Flanking sampaguita / fern stone planters on front steps
+    // Flanking stone planters with ferns & sampaguita blossoms
     const fernMat = new THREE.MeshStandardMaterial({ color: 0x243b22, roughness: 0.9 });
     const whitePetalMat = new THREE.MeshStandardMaterial({ color: 0xe6e1d3, roughness: 0.72 });
     [-3.1, 3.1].forEach((px) => {
@@ -2008,15 +2689,14 @@ export class SceneManager {
       }
     });
 
-    // Mullioned Sliding Capiz Windows (2nd floor: warm amber/crimson mix) & Iron-Grilled Ventanillas (ground floor)
+    // Recessed Mullioned Sliding Capiz Windows (2nd floor) & Iron-Grilled Ventanillas (ground floor)
     [-9.5, -4.8, 4.8, 9.5].forEach((cx, idx) => {
       const wMat = idx === 2 ? capizMat : capizAmberMat;
-      const uFrame = new THREE.Mesh(new THREE.BoxGeometry(3.05, 2.2, 0.26), frameDarkMat);
+      const uFrame = new THREE.Mesh(new THREE.BoxGeometry(3.08, 2.24, 0.28), frameDarkMat);
       uFrame.position.set(cx, 6.08, 14.34);
       const uWin = new THREE.Mesh(new THREE.BoxGeometry(2.75, 1.9, 0.16), wMat);
       uWin.position.set(cx, 6.08, 14.42);
       this.scene.add(uFrame, uWin);
-      // Dark sliding window mullions grid
       [-0.68, 0, 0.68].forEach((mx) => {
         const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.94, 0.08), frameDarkMat);
         vBar.position.set(cx + mx, 6.08, 14.51);
@@ -2027,7 +2707,6 @@ export class SceneManager {
         hBar.position.set(cx, 6.08 + my, 14.51);
         this.scene.add(hBar);
       });
-      // Ground-floor iron-grilled ventanilla window with timber sill
       const lFrame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.65, 0.28), stoneMat);
       lFrame.position.set(cx, 2.22, 14.28);
       const lGlass = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.32, 0.14), wMat);
@@ -2040,7 +2719,7 @@ export class SceneManager {
       }
     });
 
-    // Motionless Elena silhouette behind 2nd-floor red capiz window (revealed on Generator Start!)
+    // Motionless Elena silhouette behind 2nd-floor red capiz window
     this.upstairsElenaSilhouette = new THREE.Group();
     const silMat = new THREE.MeshStandardMaterial({ color: 0x090808, roughness: 0.95 });
     const st = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.3, 1.05, 8), silMat);
@@ -2083,26 +2762,97 @@ export class SceneManager {
       addHouseWall(`${fl}_e`, fl, 13, yb, 0, 0.55, 4.0, 28, fl === 'ground' ? stoneMat : narraMat);
     });
 
-    // Ground-floor partitions (Sala center, Dining/Kitchen west, Servant Pantry east)
+    // Ground & Upper partition walls
     addHouseWall('g_w1', 'ground', -4.5, 0, 11.2, 0.35, 4.0, 5.4, narraMat);
     addHouseWall('g_w2', 'ground', -4.5, 0, 2.0, 0.35, 4.0, 6.2, narraMat);
     addHouseWall('g_e1', 'ground', 4.5, 0, 11.2, 0.35, 4.0, 5.4, narraMat);
     addHouseWall('g_e2', 'ground', 4.5, 0, 2.0, 0.35, 4.0, 6.2, narraMat);
-
-    // Upper-floor partitions (Study NW, Master Bedroom NE, Front Balcony rail)
     addHouseWall('u_w1', 'upper', -4.5, 4.2, -10.2, 0.35, 3.8, 7.2, narraMat);
     addHouseWall('u_w2', 'upper', -4.5, 4.2, 4.5, 0.35, 3.8, 12.0, narraMat);
     addHouseWall('u_e1', 'upper', 4.5, 4.2, -10.2, 0.35, 3.8, 7.2, narraMat);
     addHouseWall('u_e2', 'upper', 4.5, 4.2, 4.5, 0.35, 3.8, 12.0, narraMat);
 
-    // Walkable Grand Staircase Ramp (East-Center: X 1.9..4.3, Z 1.5 -> -6.5, Y 0 -> 4.2)
-    const stairRamp = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.25, 9.0), narraMat);
-    stairRamp.position.set(3.1, 2.02, -2.5);
-    stairRamp.rotation.x = Math.atan2(4.2, 8.0);
-    this.scene.add(stairRamp);
+    // ── Ground Floor (Zaguan) Columns, Carved Bangko, Umbrella Jar & 1924 Photos ──
+    [[-3.9, 12.0], [3.9, 12.0], [-3.9, 5.8], [3.9, 5.8]].forEach(([cx, cz]) => {
+      const colBase = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.54), stoneMat);
+      colBase.position.set(cx, 0.3, cz);
+      const colShaft = new THREE.Mesh(new THREE.BoxGeometry(0.36, 3.55, 0.36), frameDarkMat);
+      colShaft.position.set(cx, 2.32, cz);
+      this.scene.add(colBase, colShaft);
+    });
+    // Carved wooden Bangko bench against east Zaguan wall
+    const bangko = new THREE.Group();
+    bangko.position.set(3.7, 0, 10.6);
+    bangko.rotation.y = -Math.PI / 2;
+    const bSeat = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.08, 0.52), narraMat);
+    bSeat.position.y = 0.48;
+    const bBack = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.72, 0.09), narraMat);
+    bBack.position.set(0, 0.88, -0.22);
+    const bLegL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.48, 0.46), frameDarkMat);
+    bLegL.position.set(-0.72, 0.24, 0);
+    const bLegR = bLegL.clone();
+    bLegR.position.x = 0.72;
+    bangko.add(bSeat, bBack, bLegL, bLegR);
+    groundToSurface(bangko, 0.07);
+    this.scene.add(bangko);
+    // Porcelain blue-white umbrella jar beside front door
+    const uJar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.14, 0.62, 12),
+      new THREE.MeshStandardMaterial({ color: 0xbac7d4, roughness: 0.22, metalness: 0.1 })
+    );
+    uJar.position.set(-2.35, 0.38, 12.85);
+    const umbrellaShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.025, 0.92, 6), frameDarkMat);
+    umbrellaShaft.position.set(-2.32, 0.68, 12.82);
+    umbrellaShaft.rotation.z = 0.18;
+    this.scene.add(uJar, umbrellaShaft);
 
-    // Grand Staircase Gate (locks ramp until Brass Crest used!)
-    this.stairGateMesh = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 0.16), ironMat);
+    // ── Grand Staircase (Hagdanan): 14 Real Stepped Treads/Risers, Stringers, Turned Balusters & Newel Posts ──
+    const stairGroup = new THREE.Group();
+    const numSteps = 14;
+    const zStart = 1.5;
+    const zEnd = -6.5;
+    const stepDepth = (zStart - zEnd) / numSteps;
+    const stepRise = 4.2 / numSteps;
+    for (let i = 0; i < numSteps; i++) {
+      const sy = i * stepRise;
+      const sz = zStart - (i + 0.5) * stepDepth;
+      const riser = new THREE.Mesh(new THREE.BoxGeometry(2.34, stepRise, 0.06), frameDarkMat);
+      riser.position.set(3.1, sy + stepRise / 2, sz + stepDepth / 2 - 0.03);
+      const tread = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.07, stepDepth + 0.08), narraMat);
+      tread.position.set(3.1, sy + stepRise, sz);
+      tread.receiveShadow = true;
+      stairGroup.add(riser, tread);
+      // Turned balusters on both sides of each step
+      [1.92, 4.28].forEach((bx) => {
+        const bal = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.96, 6), frameDarkMat);
+        bal.position.set(bx, sy + stepRise + 0.48, sz);
+        stairGroup.add(bal);
+      });
+    }
+    // Twin sloped narra stringers & handrails
+    const rampAngle = Math.atan2(4.2, 8.0);
+    const rampLen = Math.hypot(4.2, 8.0);
+    [1.92, 4.28].forEach((sx) => {
+      const stringer = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, rampLen + 0.2), frameDarkMat);
+      stringer.position.set(sx, 2.02, -2.5);
+      stringer.rotation.x = rampAngle;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, rampLen + 0.2), narraMat);
+      rail.position.set(sx, 3.06, -2.5);
+      rail.rotation.x = rampAngle;
+      stairGroup.add(stringer, rail);
+    });
+    // Brass-capped square newel posts at bottom & top landing
+    [[1.92, 0, 1.55], [4.28, 0, 1.55], [1.92, 4.2, -6.5], [4.28, 4.2, -6.5]].forEach(([nx, ny, nz]) => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.18, 0.22), frameDarkMat);
+      post.position.set(nx, ny + 0.59, nz);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), brassMat);
+      cap.position.set(nx, ny + 1.24, nz);
+      stairGroup.add(post, cap);
+    });
+    this.scene.add(stairGroup);
+
+    // Grand Staircase Wrought-Iron Gate (keeps Mesh root for smooth open damp!)
+    this.stairGateMesh = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 0.14), ironMat);
     this.stairGateMesh.position.set(3.1, 1.1, 1.5);
     this.scene.add(this.stairGateMesh);
     this.addCollider('stair_gate', 'ground', 3.1, 1.5, 2.6, 0.6, true);
@@ -2117,7 +2867,7 @@ export class SceneManager {
       mesh: this.stairGateMesh,
     });
 
-    // Double Front & Rear Doors
+    // Double Front & Rear Paneled Doors
     const buildDoubleDoor = (zPos: number, colliderId: string) => {
       const l = new THREE.Group();
       l.position.set(-1.75, 0, zPos);
@@ -2136,7 +2886,7 @@ export class SceneManager {
     [this.frontDoorLeft, this.frontDoorRight] = buildDoubleDoor(14, 'front_door');
     [this.rearDoorLeft, this.rearDoorRight] = buildDoubleDoor(-14, 'rear_door');
 
-    // Scratched-out 1924 Family Portrait in Grand Sala
+    // Scratched-out 1924 Founding Portrait in Grand Sala
     const pCanvas = document.createElement('canvas');
     pCanvas.width = 192;
     pCanvas.height = 240;
@@ -2164,23 +2914,83 @@ export class SceneManager {
     }
     const pTex = new THREE.CanvasTexture(pCanvas);
     pTex.colorSpace = THREE.SRGBColorSpace;
-    const portrait = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.05, 1.35),
-      new THREE.MeshStandardMaterial({ map: pTex, roughness: 0.88 })
-    );
+    const portraitFrame = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.48, 1.18), brassMat);
+    portraitFrame.position.set(-4.3, 2.2, 2.4);
+    const portrait = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.35), new THREE.MeshStandardMaterial({ map: pTex, roughness: 0.88 }));
     portrait.rotation.y = Math.PI / 2;
-    portrait.position.set(-4.26, 2.2, 2.4);
-    this.scene.add(portrait);
+    portrait.position.set(-4.25, 2.2, 2.4);
+    this.scene.add(portraitFrame, portrait);
+    // Additional framed 1924 town photographs along ground corridor
+    [6.8, -0.5].forEach((fz) => {
+      const f = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.92), frameDarkMat);
+      f.position.set(4.3, 2.15, fz);
+      const img = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.58), new THREE.MeshStandardMaterial({ map: this.textures.newspaperPage, roughness: 0.86 }));
+      img.rotation.y = -Math.PI / 2;
+      img.position.set(4.26, 2.15, fz);
+      this.scene.add(f, img);
+    });
+    this.interactables.push({
+      id: 'founding_portrait',
+      kind: 'founding_portrait',
+      floor: 'ground',
+      label: 'Examine 1924 Founding Portrait',
+      subtext: 'Cruz · Mendoza · Bautista — Sun, Crescent & Crossed Key slots',
+      position: new THREE.Vector3(-3.6, 1.5, 2.4),
+      radius: 2.8,
+      mesh: portrait,
+    });
 
-    // Kitchen & Dining Table + Cold Rice Pot + Circling Dark Moths
-    const diningTable = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.88, 1.5), narraMat);
-    diningTable.position.set(-8.8, 0.5, 7.2);
+    // ── Ground Floor Komedor (Dining Room): 8-Seater Table, Lace Runner, Chairs (one askew), Candelabra & Paminggalan ──
+    const diningGroup = new THREE.Group();
+    const diningTable = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.12, 1.5), narraMat);
+    diningTable.position.set(-8.8, 0.88, 7.2);
+    diningTable.castShadow = !this.isSoftwareGl;
+    diningTable.receiveShadow = true;
+    const runner = new THREE.Mesh(new THREE.BoxGeometry(2.76, 0.025, 0.44), laceMat);
+    runner.position.set(-8.8, 0.95, 7.2);
+    [[-9.95, 6.62], [-9.95, 7.78], [-7.65, 6.62], [-7.65, 7.78]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.84, 0.14), frameDarkMat);
+      leg.position.set(lx, 0.42, lz);
+      diningGroup.add(leg);
+    });
+    // Antique dining chairs around table (one knocked askew!)
+    [[-9.55, 6.08, 0], [-8.8, 6.08, 0], [-8.05, 6.08, 0], [-9.55, 8.32, Math.PI], [-8.8, 8.32, Math.PI + 0.35], [-8.05, 8.32, Math.PI]].forEach(([cx, cz, ry], idx) => {
+      const chair = new THREE.Group();
+      chair.position.set(cx, 0, cz);
+      chair.rotation.y = ry;
+      if (idx === 4) {
+        chair.rotation.z = 1.15;
+        chair.position.set(cx + 0.25, 0.24, cz + 0.25);
+      }
+      const s = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.42), solihiyaMat);
+      s.position.y = 0.48;
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.06), frameDarkMat);
+      b.position.set(0, 0.78, -0.18);
+      chair.add(s, b);
+      diningGroup.add(chair);
+    });
+    // Brass candelabra & cold rice pot with circling dark moths
+    const candStem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.08, 0.34, 8), brassMat);
+    candStem.position.set(-9.65, 1.11, 7.2);
     const ricePot = new THREE.Mesh(
       new THREE.CylinderGeometry(0.28, 0.18, 0.24, 12),
       new THREE.MeshStandardMaterial({ color: 0x3b352f, roughness: 0.72 })
     );
     ricePot.position.set(-8.8, 1.06, 7.2);
-    this.scene.add(diningTable, ricePot);
+    // Glass-front Paminggalan China Cabinet along west wall (clear of kitchen windowsill at z=9.6)
+    const pamBody = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.25, 1.9), narraMat);
+    pamBody.position.set(-12.25, 1.12, 5.4);
+    const pamGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.62, 1.05), glassMat);
+    pamGlass.rotation.y = Math.PI / 2;
+    pamGlass.position.set(-11.92, 1.62, 5.4);
+    for (let p = 0; p < 4; p++) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.04, 12), laceMat);
+      plate.rotation.z = Math.PI / 2;
+      plate.position.set(-12.05, 1.55, 4.8 + p * 0.4);
+      diningGroup.add(plate);
+    }
+    diningGroup.add(diningTable, runner, candStem, ricePot, pamBody, pamGlass);
+    this.scene.add(diningGroup);
     this.addCollider('dining_table', 'ground', -8.8, 7.2, 2.6, 1.5);
 
     const mothPos = new Float32Array(20 * 3);
@@ -2195,16 +3005,137 @@ export class SceneManager {
     this.mothPoints = new THREE.Points(mothGeo, new THREE.PointsMaterial({ color: 0x161412, size: 0.08 }));
     this.scene.add(this.mothPoints);
 
-    // Servant's Pantry Table (East Wing Ground Floor: 9.2, 0, 8.2) — Brass Crest!
+    // Servant's Pantry Table (East Wing Ground Floor: 9.2, 0, 8.2 — top y = 0.90 for Brass Crest!)
     const pantryTable = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 1.2), narraMat);
     pantryTable.position.set(9.2, 0.45, 8.2);
     this.scene.add(pantryTable);
 
-    // Second Floor: Master Bedroom Rocking Chair + Elena's Wedding Veil (Y = 4.2)
+    // ── Upper Floor Sala (Living Room): Solihiya Rattan Set, Glass Coffee Table, Grandfather Clock (3:00 AM) & Biombo ──
+    const salaGroup = new THREE.Group();
+    const salaY = 4.21;
+    // Woven runner rug
+    const rug = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, 4.2),
+      new THREE.MeshStandardMaterial({ color: 0x5c231c, roughness: 0.95 })
+    );
+    rug.rotation.x = -Math.PI / 2;
+    rug.position.set(0, salaY + 0.02, 7.6);
+    salaGroup.add(rug);
+    // Helper to build a solihiya rattan sofa or armchair
+    const addRattanSeat = (x: number, z: number, ry: number, width: number) => {
+      const seat = new THREE.Group();
+      seat.position.set(x, salaY, z);
+      seat.rotation.y = ry;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(width, 0.14, 0.72), narraMat);
+      base.position.y = 0.36;
+      const cush = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.12, 0.64), cushionMat);
+      cush.position.y = 0.49;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(width - 0.1, 0.56, 0.08), solihiyaMat);
+      back.position.set(0, 0.76, -0.3);
+      [-width / 2 + 0.06, width / 2 - 0.06].forEach((ax) => {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.44, 0.7), narraMat);
+        arm.position.set(ax, 0.52, 0);
+        seat.add(arm);
+      });
+      seat.add(base, cush, back);
+      salaGroup.add(seat);
+    };
+    addRattanSeat(0, 5.8, 0, 2.25); // 3-seater sofa
+    addRattanSeat(-2.05, 7.6, Math.PI / 2, 0.92); // armchair W
+    addRattanSeat(2.05, 7.6, -Math.PI / 2, 0.92); // armchair E
+    // Glass-topped coffee table with lace doily & ceramic tea set
+    const ctFrame = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.46, 0.75), frameDarkMat);
+    ctFrame.position.set(0, salaY + 0.23, 7.6);
+    const ctGlass = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.04, 0.82), glassMat);
+    ctGlass.position.set(0, salaY + 0.48, 7.6);
+    const doily = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.015, 16), laceMat);
+    doily.position.set(0, salaY + 0.51, 7.6);
+    const teapot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), laceMat);
+    teapot.position.set(-0.08, salaY + 0.58, 7.6);
+    salaGroup.add(ctFrame, ctGlass, doily, teapot);
+    // Stopped Grandfather Clock (3:00 AM dial!)
+    const clkC = document.createElement('canvas');
+    clkC.width = 128;
+    clkC.height = 128;
+    const ck = clkC.getContext('2d');
+    if (ck) {
+      ck.fillStyle = '#dfd4ba';
+      ck.beginPath();
+      ck.arc(64, 64, 60, 0, Math.PI * 2);
+      ck.fill();
+      ck.strokeStyle = '#1c1814';
+      ck.lineWidth = 6;
+      ck.stroke();
+      ck.beginPath();
+      ck.moveTo(64, 64);
+      ck.lineTo(64, 24); // hour 12 / minute 00
+      ck.moveTo(64, 64);
+      ck.lineTo(96, 64); // 3:00 AM!
+      ck.stroke();
+    }
+    const clkTex = new THREE.CanvasTexture(clkC);
+    clkTex.colorSpace = THREE.SRGBColorSpace;
+    const clkBody = new THREE.Mesh(new THREE.BoxGeometry(0.66, 2.35, 0.44), frameDarkMat);
+    clkBody.position.set(-3.75, salaY + 1.18, 9.4);
+    const clkFace = new THREE.Mesh(new THREE.CircleGeometry(0.22, 16), new THREE.MeshBasicMaterial({ map: clkTex }));
+    clkFace.rotation.y = Math.PI / 2;
+    clkFace.position.set(-3.41, salaY + 1.88, 9.4);
+    const clkPend = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.04, 10), brassMat);
+    clkPend.rotation.z = Math.PI / 2;
+    clkPend.position.set(-3.41, salaY + 1.12, 9.4);
+    salaGroup.add(clkBody, clkFace, clkPend);
+    // Folding carved wooden Biombo room divider
+    for (let p = 0; p < 3; p++) {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.85, 0.06), solihiyaMat);
+      panel.position.set(2.85 + p * 0.56, salaY + 0.92, 9.5 + (p % 2) * 0.2);
+      panel.rotation.y = p % 2 === 0 ? 0.35 : -0.35;
+      salaGroup.add(panel);
+    }
+    this.scene.add(salaGroup);
+
+    // ── Upper Floor Cuarto (Master Bedroom, NE): 4-Poster Narra Bed with Kulambo Netting, Rocking Chair & Tokador Vanity ──
+    const bedGroup = new THREE.Group();
+    bedGroup.position.set(11.0, salaY, -11.6);
+    const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.42, 2.45), narraMat);
+    bedFrame.position.y = 0.42;
+    const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.24, 2.28), laceMat);
+    mattress.position.y = 0.72;
+    const quilt = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.14, 1.55), new THREE.MeshStandardMaterial({ color: 0x5c2e2c, roughness: 0.92 }));
+    quilt.position.set(0, 0.85, 0.32);
+    [[-1.02, -1.16], [1.02, -1.16], [-1.02, 1.16], [1.02, 1.16]].forEach(([px, pz]) => {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 2.35, 8), frameDarkMat);
+      post.position.set(px, 1.18, pz);
+      bedGroup.add(post);
+    });
+    // Translucent draped mosquito netting (kulambo)
+    const kulamboMat = new THREE.MeshStandardMaterial({
+      color: 0xe6e0d4,
+      transparent: true,
+      opacity: 0.26,
+      roughness: 0.95,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const kBack = new THREE.Mesh(new THREE.PlaneGeometry(2.08, 1.85), kulamboMat);
+    kBack.position.set(0, 1.48, -1.15);
+    const kSide = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 1.85), kulamboMat);
+    kSide.rotation.y = Math.PI / 2;
+    kSide.position.set(1.03, 1.48, 0);
+    bedGroup.add(bedFrame, mattress, quilt, kBack, kSide);
+    this.scene.add(bedGroup);
+
+    // Tokador Vanity desk with mirror & tiny glass bottles beside bed (top at y = 5.10 for Amulet #2!)
+    const tokador = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.88, 0.62), narraMat);
+    tokador.position.set(8.8, 4.65, -9.8);
+    const tokMirror = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.78, 0.06), glassMat);
+    tokMirror.position.set(8.8, 5.5, -10.06);
+    this.scene.add(tokador, tokMirror);
+
+    // Master Bedroom Rocking Chair + Elena's Wedding Veil (Y = 4.2)
     this.rockingChairGroup = new THREE.Group();
     this.rockingChairGroup.position.set(9.5, 4.22, -5.8);
     this.rockingChairGroup.rotation.y = -Math.PI / 2.6;
-    const cSeat = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.08, 0.72), narraMat);
+    const cSeat = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.08, 0.72), solihiyaMat);
     cSeat.position.y = 0.52;
     const cBack = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.92, 0.08), narraMat);
     cBack.position.set(0, 0.98, -0.32);
@@ -2217,13 +3148,23 @@ export class SceneManager {
     this.rockingChairGroup.add(cSeat, cBack, veil);
     this.scene.add(this.rockingChairGroup);
 
-    // Second Floor: Study / Library Wall Plaque (1924)
+    // ── Upper Floor Oratorio (Altar Alcove) & Study Desk / Plaque ───────────
+    const oratorioShelf = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.62), narraMat);
+    oratorioShelf.position.set(-1.6, salaY + 1.32, -13.4);
+    const oratorioLace = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.06, 0.66), laceMat);
+    oratorioLace.position.set(-1.6, salaY + 1.38, -13.4);
+    [-1.95, -1.6, -1.25].forEach((sx, si) => {
+      const santo = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, si === 1 ? 0.58 : 0.42, 8), frameDarkMat);
+      santo.position.set(sx, salaY + 1.66, -13.48);
+      const cand = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.16, 6), laceMat);
+      cand.position.set(sx + 0.1, salaY + 1.48, -13.24);
+      this.scene.add(santo, cand);
+    });
+    this.scene.add(oratorioShelf, oratorioLace);
+
     const studyDesk = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.9, 0.95), narraMat);
     studyDesk.position.set(-9.4, 4.65, -5.8);
-    const plaqueMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.65, 0.42, 0.12),
-      new THREE.MeshStandardMaterial({ color: 0xc29843, roughness: 0.35, metalness: 0.85 })
-    );
+    const plaqueMesh = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.42, 0.12), brassMat);
     plaqueMesh.position.set(-9.4, 5.5, -6.15);
     this.scene.add(studyDesk, plaqueMesh);
     this.interactables.push({
@@ -2237,13 +3178,55 @@ export class SceneManager {
       mesh: plaqueMesh,
     });
 
-    // Second Floor Balcony Broken Case (holds FAKE Cracked Eye!)
+    // Upper Balcony Broken Display Pedestal (holds FAKE Cracked Eye!)
     const casePed = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.92, 0.85), narraMat);
     casePed.position.set(0, 4.66, 11.4);
     this.scene.add(casePed);
 
-    // Basement Trapdoor (Center-West: X -1.4, Z -6.5) -> Stone Cellar Oracion Altar (Y = -1.8)
-    this.trapdoorMesh = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 0.18), ironMat);
+    // ── Basement / Silong Cellar Alcove: Timber Joists, Wine Rack, Crates, Bricked Arch, Oracion Altar & Busted Window ──
+    const cellarGroup = new THREE.Group();
+    // Overhead dark timber floor joists across Silong alcove
+    for (let jz = -13.2; jz <= -7.2; jz += 1.45) {
+      const joist = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.22, 0.18), frameDarkMat);
+      joist.position.set(-1.4, 3.88, jz);
+      cellarGroup.add(joist);
+    }
+    // Dusty wooden crates & horizontal wine storage rack flanking Oracion Altar
+    const cCr1 = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.72, 0.85), narraMat);
+    cCr1.position.set(-3.7, 0.42, -12.6);
+    const cCr2 = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.68), narraMat);
+    cCr2.position.set(-3.65, 1.06, -12.55);
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.7, 0.48), frameDarkMat);
+    rack.position.set(1.35, 0.88, -13.3);
+    cellarGroup.add(cCr1, cCr2, rack);
+    this.scene.add(cellarGroup);
+
+    // Busted barred cellar window escape hatch (Act III -> IV)
+    const cellarWinFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.95, 0.28),
+      new THREE.MeshStandardMaterial({ color: 0x1d2530, roughness: 0.4, metalness: 0.45 })
+    );
+    cellarWinFrame.position.set(0, -1.55, -13.6);
+    this.scene.add(cellarWinFrame);
+    for (let bx = -0.5; bx <= 0.5; bx += 0.25) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.9, 6), ironMat);
+      bar.position.set(bx, -1.55, -13.48);
+      if (bx === 0) bar.rotation.z = 0.45; // bent outward bar!
+      this.scene.add(bar);
+    }
+    this.interactables.push({
+      id: 'cellar_window',
+      kind: 'cellar_window',
+      floor: 'basement',
+      label: 'Climb Out Busted Cellar Window',
+      subtext: 'Escape into the monsoon courtyard after the blackout',
+      position: new THREE.Vector3(0, -2.0, -12.8),
+      radius: 3.1,
+      mesh: cellarWinFrame,
+    });
+
+    // Basement Trapdoor Gate
+    this.trapdoorMesh = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 0.16), ironMat);
     this.trapdoorMesh.position.set(-1.4, 1.1, -6.5);
     this.scene.add(this.trapdoorMesh);
     this.addCollider('trapdoor', 'ground', -1.4, -6.5, 2.6, 0.6, true);
@@ -2258,17 +3241,21 @@ export class SceneManager {
       mesh: this.trapdoorMesh,
     });
 
-    // Basement Oracion Stone Altar (X: -1.4, Z: -10.8)
+    // Carved Stone Oracion Altar (X: -1.4, Z: -10.8) + brass dial plaque
     const altarGroup = new THREE.Group();
     altarGroup.position.set(-1.4, 0, -10.8);
-    const altarPed = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.05, 1.25), stoneMat);
-    altarPed.position.y = 0.52;
+    const altarBase = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.18, 1.45), stoneMat);
+    altarBase.position.y = 0.09;
+    const altarPed = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.9, 1.25), stoneMat);
+    altarPed.position.y = 0.6;
     const altarCloth = new THREE.Mesh(
       new THREE.BoxGeometry(2.48, 0.12, 1.32),
       new THREE.MeshStandardMaterial({ color: 0x4a1111, roughness: 0.92 })
     );
-    altarCloth.position.y = 1.06;
-    altarGroup.add(altarPed, altarCloth);
+    altarCloth.position.y = 1.08;
+    const dialPlaque = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.2, 0.06), brassMat);
+    dialPlaque.position.set(0, 0.68, 0.64);
+    altarGroup.add(altarBase, altarPed, altarCloth, dialPlaque);
     this.scene.add(altarGroup);
     this.addCollider('oracion_altar', 'ground', -1.4, -10.8, 2.4, 1.3);
     this.interactables.push({
@@ -2282,7 +3269,7 @@ export class SceneManager {
       mesh: altarGroup,
     });
 
-    // Lola's Final Letter / Scroll (revealed after altar consecrated!)
+    // Lola's Final Letter / Scroll (revealed after altar consecrated)
     const scrollGroup = new THREE.Group();
     scrollGroup.position.set(-1.4, 1.22, -10.65);
     const scrollRoll = new THREE.Mesh(
@@ -2305,7 +3292,7 @@ export class SceneManager {
       hiddenUntilUnlocked: true,
     });
 
-    // 5 Narra Aparador Hiding Wardrobes (Ground & Upper Floors!)
+    // 5 Carved Narra Aparador Hiding Wardrobes (crown molding, twin doors, louver trim & brass pulls!)
     const aparadorDefs: { id: string; floor: FloorLevel; x: number; y: number; z: number; rotY: number }[] = [
       { id: 'ap_sala', floor: 'ground', x: -3.7, y: 0, z: 10.6, rotY: Math.PI / 2 },
       { id: 'ap_dining', floor: 'ground', x: -12.1, y: 0, z: 6.2, rotY: Math.PI / 2 },
@@ -2317,11 +3304,20 @@ export class SceneManager {
       const g = new THREE.Group();
       g.position.set(ap.x, ap.y, ap.z);
       g.rotation.y = ap.rotY;
-      const apBody = new THREE.Mesh(new THREE.BoxGeometry(1.35, 2.45, 0.9), narraMat);
-      apBody.position.set(0, 1.22, 0);
-      const apTop = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.18, 1.02), narraMat);
-      apTop.position.set(0, 2.48, 0);
-      g.add(apBody, apTop);
+      const apPlinth = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.14, 0.96), frameDarkMat);
+      apPlinth.position.set(0, 0.07, 0);
+      const apBody = new THREE.Mesh(new THREE.BoxGeometry(1.35, 2.32, 0.9), narraMat);
+      apBody.position.set(0, 1.3, 0);
+      const apTop = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.18, 1.04), frameDarkMat);
+      apTop.position.set(0, 2.52, 0);
+      [-0.32, 0.32].forEach((dx) => {
+        const doorTrim = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.98, 0.05), frameDarkMat);
+        doorTrim.position.set(dx, 1.32, 0.45);
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), brassMat);
+        knob.position.set(dx > 0 ? 0.09 : -0.09, 1.24, 0.49);
+        g.add(doorTrim, knob);
+      });
+      g.add(apPlinth, apBody, apTop);
       this.scene.add(g);
       const fx = Math.sin(ap.rotY);
       const fz = Math.cos(ap.rotY);
@@ -2342,24 +3338,70 @@ export class SceneManager {
   }
 
   // =========================================================================
-  // ZONE 6: COURTYARD, BAMBOO MAZE & GIANT BALETE CLEARING (Ch. 6–8)
+  // ZONE 6: COURTYARD, ORGANIC CURVED BAMBOO MAZE & GIANT BALETE CLEARING (Acts IV–V)
   // =========================================================================
   private buildZone6CourtyardMazeAndBalete(): void {
     const barkMat = new THREE.MeshStandardMaterial({ map: this.textures.baleteBark, roughness: 0.94, metalness: 0.04 });
     const canopyMat = new THREE.MeshStandardMaterial({ color: 0x0b120d, roughness: 0.95 });
     const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.055, roughness: 0.9 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.52, metalness: 0.82 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.5, metalness: 0.85 });
     const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x36281e, roughness: 0.9 });
+    const fernMat = new THREE.MeshStandardMaterial({ color: 0x20381e, roughness: 0.92, side: THREE.DoubleSide });
 
-    // 2-Switch Back Gate at Z = -32.0 leading into Bamboo Grove
+    // ── Act IV Courtyard: Cracked Flagstone Path, High Mossy Adobe Walls, Iron Spikes & Banana Clusters ──
+    for (let fz = -15.5; fz >= -30.5; fz -= 1.55) {
+      const flag = new THREE.Mesh(
+        new THREE.BoxGeometry(2.2 + (Math.random() - 0.5) * 0.5, 0.08, 1.15),
+        stoneMat
+      );
+      flag.position.set((Math.random() - 0.5) * 0.35, 0.04, fz);
+      flag.rotation.y = (Math.random() - 0.5) * 0.08;
+      flag.receiveShadow = true;
+      this.scene.add(flag);
+    }
+    // High courtyard perimeter adobe walls topped with wrought-iron spear spikes
+    [-19.2, 19.2].forEach((wx) => {
+      const cWall = new THREE.Mesh(new THREE.BoxGeometry(0.65, 2.8, 18.5), stoneMat);
+      cWall.position.set(wx, 1.4, -23.0);
+      this.scene.add(cWall);
+      for (let sz = -31.5; sz <= -14.5; sz += 0.9) {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.42, 4), ironMat);
+        spike.position.set(wx, 3.01, sz);
+        this.scene.add(spike);
+      }
+    });
+    // Broken stone planters & broad-leafed dry banana/fern clusters in courtyard
+    [[-4.8, -19.0], [4.8, -19.0], [-4.8, -26.5], [4.8, -26.5]].forEach(([px, pz]) => {
+      const planter = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 1.1), stoneMat);
+      planter.position.set(px, 0.27, pz);
+      this.scene.add(planter);
+      for (let f = 0; f < 6; f++) {
+        const a = (f / 6) * Math.PI * 2;
+        const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 1.45), fernMat);
+        leaf.position.set(px + Math.sin(a) * 0.55, 1.05, pz + Math.cos(a) * 0.55);
+        leaf.rotation.set(Math.cos(a) * 0.52, a, Math.sin(a) * -0.15);
+        this.scene.add(leaf);
+      }
+    });
+
+    // Weathered wooden courtyard archway framing the 2-Switch Back Gate (Z = -32.0)
+    [-2.1, 2.1].forEach((ax) => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.4, 0.32), woodMat);
+      post.position.set(ax, 1.7, -32.0);
+      this.scene.add(post);
+    });
+    const gateLint = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.32, 0.42), woodMat);
+    gateLint.position.set(0, 3.35, -32.0);
+    this.scene.add(gateLint);
+
     this.backGateLeft = new THREE.Group();
     this.backGateLeft.position.set(-1.8, 0, -32.0);
-    const backGateLeftMesh = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.8, 0.2), ironMat);
+    const backGateLeftMesh = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.8, 0.16), ironMat);
     backGateLeftMesh.position.set(0.88, 1.4, 0);
     this.backGateLeft.add(backGateLeftMesh);
     this.backGateRight = new THREE.Group();
     this.backGateRight.position.set(1.8, 0, -32.0);
-    const backGateRightMesh = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.8, 0.2), ironMat);
+    const backGateRightMesh = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.8, 0.16), ironMat);
     backGateRightMesh.position.set(-0.88, 1.4, 0);
     this.backGateRight.add(backGateRightMesh);
     this.scene.add(this.backGateLeft, this.backGateRight);
@@ -2389,10 +3431,15 @@ export class SceneManager {
       });
     });
 
-    // Instanced Bamboo Perimeter + Maze (Z: -33 .. -59)
-    const bambooMat = new THREE.MeshStandardMaterial({ map: this.textures.bambooStalk, roughness: 0.78, metalness: 0.05 });
-    const stalkGeo = new THREE.CylinderGeometry(0.09, 0.13, 8.8, 6);
-    stalkGeo.translate(0, 4.4, 0);
+    // ── Organic Curved Instanced Bamboo Stalks with Leaf Tuft Sprays ──────────
+    const bambooMat = new THREE.MeshStandardMaterial({ map: this.textures.bambooStalk, roughness: 0.76, metalness: 0.05 });
+    const bamCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0.14, 2.8, 0.05),
+      new THREE.Vector3(0.48, 5.9, -0.06),
+      new THREE.Vector3(1.12, 8.9, 0.14),
+    ]);
+    const stalkGeo = new THREE.TubeGeometry(bamCurve, 7, 0.095, 6, false);
     const positions: [number, number, number][] = [];
 
     for (let z = -88; z <= 58; z += 2.6) {
@@ -2400,16 +3447,15 @@ export class SceneManager {
       positions.push([22.5 + Math.random() * 6, 0, z]);
     }
 
-    // Dense curved clustered bamboo framing BOTH sides of the Chapter 1 & 2 road (clears buildings!)
     const clearsBuildings = (x: number, z: number): boolean => {
-      if (x > -9.2 && x < -3.2 && z > 45.8 && z < 52.2) return false; // Waiting Shed
-      if (x > 8.2 && x < 14.8 && z > 46.2 && z < 52.8) return false; // Sari-Sari Store
-      if (x > 9.0 && x < 16.0 && z > 30.0 && z < 37.0) return false; // Outpost
-      if (x > -17.5 && x < -9.0 && z > 24.5 && z < 33.5) return false; // Chapel
-      if (x > -15.5 && x < -9.5 && z > 16.5 && z < 22.5) return false; // Tool Shed
-      if (x > 4.5 && x < 15.5 && z > 17.5 && z < 25.0) return false; // Generator & Well
-      if (Math.abs(x) < 4.5 && z > 40.5 && z < 44.5) return false; // Archway opening
-      if (x < -14 && z > 49.5 && z < 55.5) return false; // Side road exit
+      if (x > -9.2 && x < -3.2 && z > 45.8 && z < 52.2) return false;
+      if (x > 8.2 && x < 14.8 && z > 46.2 && z < 52.8) return false;
+      if (x > 9.0 && x < 16.0 && z > 30.0 && z < 37.0) return false;
+      if (x > -17.5 && x < -9.0 && z > 24.5 && z < 33.5) return false;
+      if (x > -15.5 && x < -9.5 && z > 16.5 && z < 22.5) return false;
+      if (x > 4.5 && x < 15.5 && z > 17.5 && z < 25.0) return false;
+      if (Math.abs(x) < 4.5 && z > 40.5 && z < 44.5) return false;
+      if (x < -14 && z > 49.5 && z < 55.5) return false;
       return true;
     };
     const roadClusters: [number, number][] = [];
@@ -2434,7 +3480,7 @@ export class SceneManager {
     ];
     mazeWalls.forEach((mw, idx) => {
       this.addCollider(`maze_${idx}`, 'exterior', mw.x, mw.z, mw.w - 0.5, mw.d - 0.4);
-      const count = Math.floor(mw.w * 2.2);
+      const count = Math.floor(mw.w * 2.4);
       for (let i = 0; i < count; i++) {
         positions.push([mw.x + (Math.random() - 0.5) * mw.w, 0, mw.z + (Math.random() - 0.5) * mw.d]);
       }
@@ -2442,30 +3488,32 @@ export class SceneManager {
 
     const bambooInst = new THREE.InstancedMesh(stalkGeo, bambooMat, positions.length);
     bambooInst.frustumCulled = false;
-    const leafGeo = new THREE.ConeGeometry(0.85, 2.2, 5);
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x162617, roughness: 0.94, metalness: 0.02 });
+    // Clustered leaf spray crown tufts (double crossed leaf planes feel way more natural than cones!)
+    const leafGeo = new THREE.DodecahedronGeometry(0.95, 0);
+    leafGeo.scale(1.6, 0.45, 0.9);
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x1a2e1a, roughness: 0.92, metalness: 0.02 });
     const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, positions.length);
     leafInst.frustumCulled = false;
     const tint = new THREE.Color();
     positions.forEach(([x, y, z], i) => {
+      const yaw = Math.random() * Math.PI * 2;
       _dummyPos.set(x, y, z);
-      const tiltX = (Math.random() - 0.5) * 0.22;
-      const tiltZ = (Math.random() - 0.5) * 0.22;
-      _dummyEuler.set(tiltX, Math.random() * Math.PI * 2, tiltZ);
+      _dummyEuler.set((Math.random() - 0.5) * 0.14, yaw, (Math.random() - 0.5) * 0.14);
       _dummyQuat.setFromEuler(_dummyEuler);
-      const s = 0.82 + Math.random() * 0.36;
-      const sy = 0.85 + Math.random() * 0.45;
+      const s = 0.8 + Math.random() * 0.36;
+      const sy = 0.86 + Math.random() * 0.42;
       _dummyScale.set(s, sy, s);
       _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
       bambooInst.setMatrixAt(i, _dummyMatrix);
-      tint.setHSL(0.26 + (Math.random() - 0.5) * 0.04, 0.24, 0.2 + Math.random() * 0.1);
+      tint.setHSL(0.26 + (Math.random() - 0.5) * 0.04, 0.25, 0.2 + Math.random() * 0.11);
       bambooInst.setColorAt(i, tint);
 
-      // Subtle foliage crown tuft atop each stalk curving gently inward
-      _dummyPos.set(x + tiltZ * 2.5, y + 6.9 * sy, z - tiltX * 2.5);
-      _dummyEuler.set(Math.random() * 0.4, Math.random() * Math.PI * 2, Math.random() * 0.4);
+      const tipX = x + Math.cos(-yaw) * 0.95 * s;
+      const tipZ = z + Math.sin(-yaw) * 0.95 * s;
+      _dummyPos.set(tipX, y + 7.6 * sy, tipZ);
+      _dummyEuler.set((Math.random() - 0.5) * 0.4, yaw + Math.random(), (Math.random() - 0.5) * 0.4);
       _dummyQuat.setFromEuler(_dummyEuler);
-      _dummyScale.set(0.8 + Math.random() * 0.7, 0.65 + Math.random() * 0.6, 0.8 + Math.random() * 0.7);
+      _dummyScale.set(0.85 + Math.random() * 0.65, 0.7 + Math.random() * 0.55, 0.85 + Math.random() * 0.65);
       _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
       leafInst.setMatrixAt(i, _dummyMatrix);
     });
@@ -2475,7 +3523,7 @@ export class SceneManager {
     this.bambooInstMesh = bambooInst;
     this.scene.add(bambooInst, leafInst);
 
-    // Red Cloth Ribbons (ZERO PointLights — emissive fabric only!)
+    // Red Cloth Ribbons + Small Mossy Stone Ancestral Shrine Markers tucked inside Maze Alcoves
     const ribbonMat = new THREE.MeshStandardMaterial({
       color: 0x991b1b,
       emissive: 0x5c1111,
@@ -2485,16 +3533,24 @@ export class SceneManager {
     });
     [
       [0, -35.5], [-5.2, -41.5], [5.2, -41.5], [-7.2, -48.5], [7.2, -48.5], [0, -56.5],
-    ].forEach(([rx, rz]) => {
+    ].forEach(([rx, rz], idx) => {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.3, 6), bambooMat);
       post.position.set(rx, 1.15, rz);
       const rib = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.78), ribbonMat);
       rib.position.set(rx, 1.72, rz + 0.09);
       this.hangingRibbons.push(rib);
       this.scene.add(post, rib);
+      if (idx === 1 || idx === 4) {
+        const shrine = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.68, 0.45), stoneMat);
+        shrine.position.set(rx + (idx === 1 ? -1.1 : 1.1), 0.34, rz);
+        const sCap = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.28, 4), stoneMat);
+        sCap.position.set(rx + (idx === 1 ? -1.1 : 1.1), 0.82, rz);
+        sCap.rotation.y = Math.PI / 4;
+        this.scene.add(shrine, sCap);
+      }
     });
 
-    // Tall Cogon Stealth Grass Patches (Courtyard, Maze & Balete Clearing)
+    // Tall Cogon Stealth Grass Patches
     this.tallGrassZones = [
       { x: -6.2, z: -20.5, r: 2.8 },
       { x: 6.2, z: -21.5, r: 2.8 },
@@ -2504,7 +3560,6 @@ export class SceneManager {
       { x: 8.5, z: -49.5, r: 2.5 },
       { x: -9.0, z: -66.5, r: 2.8 },
       { x: 9.0, z: -66.5, r: 2.8 },
-      // Chapter 1 road-border wild cogon grass patches
       { x: -4.8, z: 53.4, r: 2.1 },
       { x: 5.2, z: 53.2, r: 2.3 },
       { x: -5.4, z: 44.8, r: 2.0 },
@@ -2540,26 +3595,53 @@ export class SceneManager {
     this.grassInstMesh = grassInst;
     this.scene.add(grassInst);
 
-    // Massive Gnarled Giant Balete Tree (0, 0, -72)
+    // ── Giant Multi-Trunked Strangler Balete Clearing (0, 0, -72) ───────────
+    const clearingPad = new THREE.Mesh(
+      new THREE.CircleGeometry(14.5, 28),
+      new THREE.MeshStandardMaterial({ color: 0x1f1b16, roughness: 0.96 })
+    );
+    clearingPad.rotation.x = -Math.PI / 2;
+    clearingPad.position.set(0, 0.02, -72);
+    clearingPad.receiveShadow = true;
+    this.scene.add(clearingPad);
+
     const baleteGroup = new THREE.Group();
     baleteGroup.position.set(0, 0, -72);
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 3.3, 12.5, 12), barkMat);
-    trunk.position.y = 6.0;
-    baleteGroup.add(trunk);
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2 + 0.3;
-      const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(Math.cos(a) * 1.5, 9.8, Math.sin(a) * 1.5),
-        new THREE.Vector3(Math.cos(a) * 4.6, 6.2, Math.sin(a) * 4.6),
-        new THREE.Vector3(Math.cos(a) * 5.2, 2.2, Math.sin(a) * 5.2),
-        new THREE.Vector3(Math.cos(a) * 4.6, 0, Math.sin(a) * 4.6),
+    // 5 intertwined gnarled strangler trunks fused upward
+    for (let t = 0; t < 5; t++) {
+      const a = (t / 5) * Math.PI * 2;
+      const tCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(a) * 1.45, 0, Math.sin(a) * 1.45),
+        new THREE.Vector3(Math.cos(a + 0.45) * 1.1, 4.2, Math.sin(a + 0.45) * 1.1),
+        new THREE.Vector3(Math.cos(a + 0.9) * 0.85, 8.6, Math.sin(a + 0.9) * 0.85),
+        new THREE.Vector3(Math.cos(a + 1.1) * 1.8, 12.2, Math.sin(a + 1.1) * 1.8),
       ]);
-      baleteGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.28, 7, false), barkMat));
+      baleteGroup.add(new THREE.Mesh(new THREE.TubeGeometry(tCurve, 12, 0.72 + (t % 2) * 0.25, 8, false), barkMat));
     }
-    [[0, 12.8, 0, 7.2], [-4.5, 11.0, 2.8, 5.0], [4.5, 11.2, -2.5, 5.2]].forEach(([cx, cy, cz, r]) => {
+    // 10 sweeping aerial/surface buttress roots gripping the earth
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.15;
+      const rCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(a) * 1.6, 9.8, Math.sin(a) * 1.6),
+        new THREE.Vector3(Math.cos(a) * 4.5, 5.8, Math.sin(a) * 4.5),
+        new THREE.Vector3(Math.cos(a) * 5.6, 2.0, Math.sin(a) * 5.6),
+        new THREE.Vector3(Math.cos(a) * 6.4, 0, Math.sin(a) * 6.4),
+      ]);
+      baleteGroup.add(new THREE.Mesh(new THREE.TubeGeometry(rCurve, 12, 0.24, 7, false), barkMat));
+    }
+    // Hanging aerial vine tendrils swaying under canopy
+    for (let v = 0; v < 18; v++) {
+      const a = (v / 18) * Math.PI * 2;
+      const dist = 3.2 + (v % 3) * 1.45;
+      const len = 3.8 + (v % 4) * 1.4;
+      const vine = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.045, len, 5), barkMat);
+      vine.position.set(Math.cos(a) * dist, 10.6 - len / 2, Math.sin(a) * dist);
+      baleteGroup.add(vine);
+    }
+    [[0, 13.0, 0, 7.6], [-4.8, 11.2, 2.8, 5.2], [4.8, 11.4, -2.5, 5.4], [0, 11.6, -4.6, 4.8]].forEach(([cx, cy, cz, r]) => {
       const c = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), canopyMat);
       c.position.set(cx, cy, cz);
-      c.scale.set(1.2, 0.58, 1.2);
+      c.scale.set(1.22, 0.56, 1.22);
       baleteGroup.add(c);
     });
     this.scene.add(baleteGroup);
@@ -2586,17 +3668,19 @@ export class SceneManager {
       mesh: shawlGroup,
     });
 
-    // Cleansing Brazier (0, 0, -64.5)
+    // Cleansing Iron Ritual Brazier on stepped stone pedestal (0, 0, -64.5)
     const brazierGroup = new THREE.Group();
     brazierGroup.position.set(0, 0, -64.5);
-    const brazierBase = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.32, 0.92, 8), stoneMat);
-    brazierBase.position.set(0, 0.46, 0);
+    const brStep = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.62, 0.22, 8), stoneMat);
+    brStep.position.y = 0.11;
+    const brazierBase = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 0.78, 8), stoneMat);
+    brazierBase.position.y = 0.58;
     const brazierBowl = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.46, 0.28, 0.3, 8),
-      new THREE.MeshStandardMaterial({ color: 0x35291d, metalness: 0.72, roughness: 0.45 })
+      new THREE.CylinderGeometry(0.52, 0.3, 0.34, 10),
+      new THREE.MeshStandardMaterial({ color: 0x2e241c, metalness: 0.78, roughness: 0.42 })
     );
-    brazierBowl.position.set(0, 1.06, 0);
-    brazierGroup.add(brazierBase, brazierBowl);
+    brazierBowl.position.y = 1.12;
+    brazierGroup.add(brStep, brazierBase, brazierBowl);
     this.scene.add(brazierGroup);
     this.addCollider('balete_altar', 'exterior', 0, -64.5, 2.2, 2.2);
     this.interactables.push({
@@ -2610,7 +3694,7 @@ export class SceneManager {
       mesh: brazierGroup,
     });
 
-    // Elena's Grave Marker (-5.5, 0, -72.0 — Secret Ending 6)
+    // Elena Santos Mossy Stone Grave Marker (-5.5, 0, -72.0 — Secret Ending 6)
     const graveGroup = new THREE.Group();
     graveGroup.position.set(-5.5, 0, -72.0);
     const mound = new THREE.Mesh(
@@ -2618,11 +3702,13 @@ export class SceneManager {
       new THREE.MeshStandardMaterial({ color: 0x26211c, roughness: 0.95 })
     );
     mound.scale.set(0.85, 0.32, 1.4);
-    const cv = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.05, 0.08), woodMat);
-    cv.position.set(0, 0.55, -0.65);
-    const ch = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.1, 0.08), woodMat);
-    ch.position.set(0, 0.78, -0.65);
-    graveGroup.add(mound, cv, ch, makeGlowHalo(0xa5d8eb, 0.6));
+    const headstone = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.95, 0.14), stoneMat);
+    headstone.position.set(0, 0.48, -0.72);
+    const cv = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.65, 0.06), woodMat);
+    cv.position.set(0, 1.12, -0.72);
+    const ch = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.06), woodMat);
+    ch.position.set(0, 1.24, -0.72);
+    graveGroup.add(mound, headstone, cv, ch, makeGlowHalo(0xa5d8eb, 0.6));
     this.scene.add(graveGroup);
     this.interactables.push({
       id: 'elena_grave',
@@ -2635,15 +3721,22 @@ export class SceneManager {
       mesh: graveGroup,
     });
 
-    // North Dawn Gate & Iron Gate Sacrifice Lever (Z = -83.5)
+    // North Dawn Gate (flanked by wrought-iron bars) & Sacrifice Lever (Z = -83.5)
     [-3.2, 3.2].forEach((gx) => {
-      const p = new THREE.Mesh(new THREE.BoxGeometry(0.85, 4.2, 0.85), stoneMat);
-      p.position.set(gx, 2.1, -83.5);
-      this.scene.add(p);
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.92, 4.3, 0.92), stoneMat);
+      p.position.set(gx, 2.15, -83.5);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.24, 1.18), stoneMat);
+      cap.position.set(gx, 4.38, -83.5);
+      this.scene.add(p, cap);
     });
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.45, 0.65), ironMat);
-    beam.position.set(0, 4.1, -83.5);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(7.3, 0.48, 0.68), ironMat);
+    beam.position.set(0, 4.18, -83.5);
     this.scene.add(beam);
+    for (let bx = -2.6; bx <= 2.6; bx += 0.45) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 3.85, 6), ironMat);
+      bar.position.set(bx, 1.92, -83.5);
+      this.scene.add(bar);
+    }
     this.interactables.push({
       id: 'dawn_gate',
       kind: 'dawn_gate',
@@ -2675,6 +3768,15 @@ export class SceneManager {
     this.addCollider('balete_n', 'exterior', 0, -85.0, 44, 1.5);
     this.addCollider('balete_w', 'exterior', -21.0, -58.0, 1.5, 58);
     this.addCollider('balete_e', 'exterior', 21.0, -58.0, 1.5, 58);
+
+    // Act IV False Victory Floodwall
+    this.falseVictoryFloodMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(32, 10),
+      new THREE.MeshStandardMaterial({ color: 0x05080d, roughness: 0.14, metalness: 0.65, transparent: true, opacity: 0.9 })
+    );
+    this.falseVictoryFloodMesh.rotation.x = -Math.PI / 2;
+    this.falseVictoryFloodMesh.position.set(0, -0.45, -57.5);
+    this.scene.add(this.falseVictoryFloodMesh);
   }
 
   // =========================================================================
@@ -2849,7 +3951,7 @@ export class SceneManager {
     // Chapter 2 items
     addSimplePickup('outpost_key', 'outpost_key', 'exterior', 'Take Outpost Key', 'Unlocks the Dry Well winch', [13.2, 0.88, 32.8], 0xd4a038, { shape: 'key', surfaceY: 0.88 });
     addSimplePickup('matchbox', 'matchbox', 'exterior', 'Take Confessional Matchbox', 'Lights the 3 chapel altar candles', [-14.8, 0.85, 31.8], 0xd97706, { shape: 'box', surfaceY: 0.85 });
-    addSimplePickup('crank_fuse', 'crank_fuse', 'exterior', 'Take Generator Crank & Heavy Fuse', 'Tool Shed — restores power to the Bahay na Bato gate', [-13.2, 0.88, 19.5], 0xd4a038, { shape: 'key', surfaceY: 0.04 });
+    addSimplePickup('crank_fuse', 'crank_fuse', 'exterior', 'Take Generator Crank & Heavy Fuse', 'Tool Shed — restores power to the Bahay na Bato gate', [-13.2, 0.88, 19.5], 0xd4a038, { shape: 'key', surfaceY: 0.88 });
 
     // Chapter 3 & 4 items (Ground Floor & Upper Floor)
     addSimplePickup('brass_crest', 'brass_crest', 'ground', 'Take Brass Crest', 'Unlocks the Grand Staircase Gate', [9.2, 0.9, 8.2], 0xd4a038, { shape: 'key', surfaceY: 0.9 });
@@ -3031,6 +4133,21 @@ export class SceneManager {
     this.brazierHoldProgress = 0;
     this.chapelHoldoutBellAcc = 0;
     this.chapelBellTolls = 0;
+    this.chapelBellActiveLocal = false;
+    this.chapelBellTimerLocal = 0;
+    this.chapelBellLastCrossedToll = 15;
+    this.chapelBellCompletedEmitted = false;
+    this.lightFlickerTimer = 0;
+    this.flickerCooldown = 36;
+    this.elenaFreezeTimer = 0;
+    this.lullabyTimer = 42;
+    this.breathAcc = 0;
+    this.vacuumLevel = 0;
+    this.wasInChase = false;
+    this.reflectionTimer = 0;
+    if (this.reflectionSilhouette) this.reflectionSilhouette.visible = false;
+    this.chaseIntensity = 0;
+    this.breathIntensity = 0;
     this.wellAnimTimer = 0;
     this.activeNpcId = null;
     this.isIsolated = false;
@@ -3073,6 +4190,19 @@ export class SceneManager {
     this.rockingChairTriggered = false;
     this.rockingChairAmp = 0;
     this.upstairsElenaSilhouette.visible = false;
+    this.act1SequenceTimer = 0;
+    this.act1SputterStep = 0;
+    this.act1WarningTriggered = false;
+    this.wellCapizRevealTimer = 0;
+    this.memoryShiftTimer = 0;
+    this.lastCrestsSeen = 0;
+    this.falseVictoryChecked = false;
+    this.zaguanLockTriggered = false;
+    this.wellVoiceTimer = 0;
+    if (this.jeepneyHeadlightMat) this.jeepneyHeadlightMat.color.setHex(0xffdf99);
+    if (this.jeepneyBeamLight) this.jeepneyBeamLight.intensity = 8.5;
+    if (this.bridgeFloodMesh) this.bridgeFloodMesh.position.y = -0.45;
+    if (this.falseVictoryFloodMesh) this.falseVictoryFloodMesh.position.y = -0.45;
     this.chapelCandleFlames.forEach((f) => {
       f.visible = false;
       (f.material as THREE.MeshBasicMaterial).color.setHex(0xffa838);
@@ -3182,6 +4312,15 @@ export class SceneManager {
   public stopChapelBellLocal(): void {
     this.audio.stopChapelBell();
     this.chapelHoldoutBellAcc = 0;
+    this.chapelBellActiveLocal = false;
+    this.chapelBellTimerLocal = 0;
+    if (this.progress) {
+      this.progress.chapelBellCompleted = true;
+      this.progress.chapelBellActive = false;
+      this.progress.chapelHoldoutActive = false;
+      this.progress.chapelBellTimer = 0;
+      this.progress.chapelHoldoutRemaining = 0;
+    }
   }
 
   public openJournal(entry: DiaryEntry): void {
@@ -3268,7 +4407,31 @@ export class SceneManager {
 
   public syncProgressToWorld(progress: WorldProgressState): void {
     const prev = this.progress;
-    this.progress = progress;
+    // Monotonic Chapel Bell state guard: incoming snapshots must NEVER bounce timer upward or clear completion
+    const mergedCompleted = Boolean(prev?.chapelBellCompleted || progress.chapelBellCompleted);
+    let mergedBellActive = Boolean(progress.chapelBellActive && !mergedCompleted);
+    let mergedBellTimer = progress.chapelBellTimer;
+    if (mergedCompleted) {
+      mergedBellActive = false;
+      mergedBellTimer = 0;
+      this.chapelBellActiveLocal = false;
+      this.chapelBellTimerLocal = 0;
+    } else if (this.chapelBellActiveLocal) {
+      mergedBellActive = true;
+      mergedBellTimer = Math.min(
+        this.chapelBellTimerLocal,
+        progress.chapelBellTimer > 0 ? progress.chapelBellTimer : this.chapelBellTimerLocal
+      );
+      this.chapelBellTimerLocal = mergedBellTimer;
+    }
+    this.progress = {
+      ...progress,
+      chapelBellCompleted: mergedCompleted,
+      chapelBellActive: mergedBellActive,
+      chapelHoldoutActive: mergedBellActive,
+      chapelBellTimer: mergedBellTimer,
+      chapelHoldoutRemaining: mergedBellTimer,
+    };
 
     // Toggle visibility of pre-allocated meshes (ZERO scene.remove / ZERO dispose / ZERO PointLight changes!)
     this.interactables.forEach((it) => {
@@ -3321,14 +4484,20 @@ export class SceneManager {
         this.chapelCandleFlames[i].visible = progress.chapelCandlesLit.includes(cid);
       }
     });
-    if (progress.chapelBellTriggered && !progress.chapelBellCompleted && (!prev || !prev.chapelBellTriggered)) {
+    if (progress.chapelBellTriggered && !mergedCompleted && (!prev || !prev.chapelBellTriggered) && !this.chapelBellActiveLocal) {
+      this.chapelBellActiveLocal = true;
+      this.chapelBellTimerLocal = 14;
+      this.chapelBellLastCrossedToll = 15;
+      this.chapelBellCompletedEmitted = false;
       this.chapelBellTolls = 1;
       this.chapelHoldoutBellAcc = 0;
       this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
       this.chapelLight.color.setHex(0x991b1b);
       this.chapelCandleFlames.forEach((f) => (f.material as THREE.MeshBasicMaterial).color.setHex(0xdc2626));
     }
-    if (progress.chapelBellCompleted && (!prev || !prev.chapelBellCompleted)) {
+    if (mergedCompleted && (!prev || !prev.chapelBellCompleted)) {
+      this.chapelBellActiveLocal = false;
+      this.chapelBellTimerLocal = 0;
       this.audio.stopChapelBell();
       this.chapelKeyNode.mesh.visible = true;
       this.audio.playMetalGateSlam3D({ x: -14.8, y: 1.5, z: 29.0 });
@@ -3354,11 +4523,39 @@ export class SceneManager {
     }
     if (progress.wellBucketLowered && (!prev || !prev.wellBucketLowered)) {
       this.audio.playWellSobbing();
+      this.audio.playThunderScaled(0.9);
       this.wellAnimTimer = 2.5;
+      this.wellCapizRevealTimer = 2.2;
+      this.upstairsElenaSilhouette.visible = true;
+      this.lightningFlash = 0.95;
     }
     if (progress.archwayCut && (!prev || !prev.archwayCut)) {
       this.audio.playChainSnap();
       this.archwayChainMesh.visible = false;
+    }
+    if (progress.floodSealedBehind && (!prev || !prev.floodSealedBehind)) {
+      this.audio.playFloodSurge();
+    }
+    if (progress.houseLockedIn && (!prev || !prev.houseLockedIn)) {
+      this.audio.playMetalGateSlam3D({ x: 0, y: 1.4, z: 14 });
+      this.cameraShake = Math.max(this.cameraShake, 0.25);
+    }
+    if (progress.crestsPlaced > this.lastCrestsSeen) {
+      this.lastCrestsSeen = progress.crestsPlaced;
+      this.memoryShiftTimer = 4.0;
+      this.audio.playKundimanPiano();
+      this.upstairsElenaSilhouette.visible = true;
+    }
+    if (progress.falseVictoryTriggered && (!prev || !prev.falseVictoryTriggered)) {
+      this.audio.playFloodSurge();
+      this.audio.playSpatialHoofbeat3D({ x: 0, y: 0, z: -42 }, 1.0);
+      this.cameraShake = Math.max(this.cameraShake, 0.34);
+      const lola = this.npcRigs.find((r) => r.id === 'lola_soling');
+      if (lola) {
+        lola.rig.group.visible = true;
+        lola.rig.group.position.set(0, 0, -54.5);
+        lola.node.position.set(0, 0.9, -54.5);
+      }
     }
     if (progress.generatorRestored && (!prev || !prev.generatorRestored)) {
       this.audio.playGeneratorStart();
@@ -3607,6 +4804,21 @@ export class SceneManager {
           if (ent.active && d < 18) ent.forceInvestigate(this.playerPos, 6.5);
         });
       }
+    } else if (e.code === 'KeyU') {
+      // Safety Unstuck Key: eject player smoothly along shortest outward normal from any static collider
+      const ejected = this.ejectFromColliders(0.4, 0.01);
+      if (ejected) {
+        this.callbacks.onStorySubtitle({
+          id: `unstuck-${Date.now()}`,
+          speaker: 'Safety Unstuck',
+          text: 'Repositioned clear of nearby pillar or wall.',
+          style: 'narrative',
+          durationMs: 2200,
+        });
+      } else {
+        // Gentle step clear if wedged near doorway corner
+        this.playerPos.y = this.currentFloor === 'upper' ? 5.88 : 1.68;
+      }
     } else if (e.code === 'KeyC') {
       if (!this.isHiding) this.isCrouching = !this.isCrouching;
     } else if (e.code === 'KeyE') {
@@ -3614,6 +4826,10 @@ export class SceneManager {
     } else if (e.code === 'KeyQ') {
       if ((this.progress?.totalPlayers ?? 1) > 1) {
         this.dropProximityPing();
+      }
+    } else if (e.code === 'KeyV') {
+      if ((this.progress?.totalPlayers ?? 1) > 1) {
+        this.callbacks.onToggleVoiceRequested?.();
       }
     }
   }
@@ -3683,7 +4899,19 @@ export class SceneManager {
 
   public updateRemoteVoiceSpatial(peerId: string, remotePos: THREE.Vector3, viaRadio: boolean): void {
     const dist = Math.hypot(remotePos.x - this.playerPos.x, remotePos.z - this.playerPos.z);
-    const muffled = Math.abs(remotePos.y - this.playerPos.y) > 2.5 || dist > 10;
+    let muffled = Math.abs(remotePos.y - this.playerPos.y) > 2.4;
+    // Raycast against walls / closed doors when within hearing range (<= 20m) for authentic ~900Hz muffling!
+    if (!viaRadio && !muffled && dist > 1.2 && dist <= 20.5 && this.losOccluders.length > 0) {
+      _toEntity.set(remotePos.x - this.playerPos.x, (remotePos.y + 1.4) - this.camera.position.y, remotePos.z - this.playerPos.z);
+      const rawDist = _toEntity.length();
+      if (rawDist > 0.2) {
+        _toEntity.divideScalar(rawDist);
+        this.losRaycaster.set(this.camera.position, _toEntity);
+        this.losRaycaster.far = rawDist - 0.25;
+        const hits = this.losRaycaster.intersectObjects(this.losOccluders, false);
+        if (hits.length > 0) muffled = true;
+      }
+    }
     this.audio.updateRemoteVoiceSpatial(peerId, remotePos.x, remotePos.y, remotePos.z, dist, muffled, viaRadio);
   }
 
@@ -3742,6 +4970,26 @@ export class SceneManager {
         node.consumed = true; node.mesh.visible = false;
         this.audio.playPickup('key');
         this.callbacks.onPickupDelta(node.id, { kind: 'collect_watch', playerName: this.localPlayerName });
+        break;
+      case 'am_radio':
+        if (!this.progress.radioSilenced) {
+          this.audio.playAmRadioEmergency();
+          this.shadowDashStart.set(8.2, 0.05, 47.0);
+          this.shadowDashEnd.set(13.5, 0.05, 47.0);
+          this.shadowDashTimer = 0.55;
+          this.callbacks.onPickupDelta(node.id, { kind: 'silence_am_radio', playerName: this.localPlayerName });
+        }
+        break;
+      case 'founding_portrait':
+        this.audio.playPickup('paper');
+        this.callbacks.onPickupDelta(node.id, { kind: 'examine_portrait', playerName: this.localPlayerName });
+        break;
+      case 'cellar_window':
+        if (this.progress.houseBlackout) {
+          this.playerPos.set(0, 1.68, -16.5);
+          this.audio.playWoodSlam(0.75);
+          this.callbacks.onPickupDelta(node.id, { kind: 'escape_cellar_window', playerName: this.localPlayerName });
+        }
         break;
       case 'bolt_cutters':
         node.consumed = true; node.mesh.visible = false;
@@ -4193,7 +5441,7 @@ export class SceneManager {
   private tick = (): void => {
     if (this.disposed) return;
     const now = performance.now();
-    const dt = Math.min(0.1, (now - this.lastTime) / 1000);
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
     this.elapsed += dt;
 
@@ -4363,41 +5611,124 @@ export class SceneManager {
         : 0.18 + Math.sin(this.elapsed * 1.8) * 0.05;
     }
 
-    // Smooth chapter-based FogExp2 transitions (rainy road -> amber house -> crimson blackout -> golden dawn)
+    // Act I stalled jeepney headlight sputter (sputters twice then dies) + rising floodwater animation
+    if (this.playing && this.progress?.act === 1) {
+      this.act1SequenceTimer += dt;
+      if (this.act1SputterStep === 0 && this.act1SequenceTimer > 1.4) {
+        this.act1SputterStep = 1;
+        this.audio.playHeadlightSputter();
+        if (this.jeepneyBeamLight) this.jeepneyBeamLight.intensity = 1.2;
+        if (this.jeepneyHeadlightMat) this.jeepneyHeadlightMat.color.setHex(0x524532);
+      } else if (this.act1SputterStep === 1 && this.act1SequenceTimer > 1.9) {
+        this.act1SputterStep = 2;
+        if (this.jeepneyBeamLight) this.jeepneyBeamLight.intensity = 7.8;
+        if (this.jeepneyHeadlightMat) this.jeepneyHeadlightMat.color.setHex(0xffdf99);
+      } else if (this.act1SputterStep === 2 && this.act1SequenceTimer > 2.4) {
+        this.act1SputterStep = 3;
+        this.audio.playHeadlightSputter();
+        if (this.jeepneyBeamLight) this.jeepneyBeamLight.intensity = 0;
+        if (this.jeepneyHeadlightMat) this.jeepneyHeadlightMat.color.setHex(0x1e1d1c);
+        this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
+      }
+      if (!this.act1WarningTriggered && this.playerPos.z < 50.8) {
+        this.act1WarningTriggered = true;
+        this.callbacks.onStorySubtitle(getStoryBeatSubtitle('ernesto_warning'));
+        this.callbacks.onWorldAction({ kind: 'seal_bridge_flood', playerName: this.localPlayerName });
+      }
+    }
+    if (this.bridgeFloodMesh) {
+      const targetFloodY = this.progress?.floodSealedBehind ? 0.24 : -0.45;
+      this.bridgeFloodMesh.position.y = THREE.MathUtils.damp(this.bridgeFloodMesh.position.y, targetFloodY, 1.3, dt);
+    }
+    if (this.falseVictoryFloodMesh) {
+      const targetExitY = this.progress?.exitFlooded ? 0.28 : -0.45;
+      this.falseVictoryFloodMesh.position.y = THREE.MathUtils.damp(this.falseVictoryFloodMesh.position.y, targetExitY, 1.6, dt);
+    }
+
+    // Act II: Well voice muffled cry when player walks near Dry Well before lowering bucket
+    if (this.progress?.act === 2 && !this.progress.wellCompleted) {
+      const dWell = Math.hypot(this.playerPos.x - 13.2, this.playerPos.z - 22.8);
+      if (dWell < 7.0) {
+        this.wellVoiceTimer -= dt;
+        if (this.wellVoiceTimer <= 0) {
+          this.wellVoiceTimer = 18;
+          this.audio.playWellSobbing();
+          this.callbacks.onStorySubtitle(getStoryBeatSubtitle('well_voice_cry'));
+        }
+      }
+    }
+
+    // Act II: 2-second distant red capiz silhouette flash on Well surface reveal
+    if (this.wellCapizRevealTimer > 0) {
+      this.wellCapizRevealTimer -= dt;
+      if (this.wellCapizRevealTimer <= 0 && !this.progress?.generatorRestored) {
+        this.upstairsElenaSilhouette.visible = false;
+      }
+    }
+
+    // Act III: Zaguan carriage door slam once squad steps inside Bahay na Bato
+    if (this.progress?.houseDoorUnlocked && !this.zaguanLockTriggered && this.currentFloor === 'ground' && this.playerPos.z < 11.2) {
+      this.zaguanLockTriggered = true;
+      this.callbacks.onWorldAction({ kind: 'lock_house_zaguan', playerName: this.localPlayerName });
+    }
+
+    // Act III: 4-second 1924 golden candlelight Memory Shift timer
+    if (this.memoryShiftTimer > 0) {
+      this.memoryShiftTimer = Math.max(0, this.memoryShiftTimer - dt);
+      if (this.memoryShiftTimer === 0) {
+        this.upstairsElenaSilhouette.visible = false;
+      }
+    }
+
+    // Act IV: False Victory trigger when nearing the end of the Bamboo Maze
+    if (this.progress?.act === 4 && !this.falseVictoryChecked && !this.progress.falseVictoryTriggered && this.playerPos.z < -49.5) {
+      this.falseVictoryChecked = true;
+      this.callbacks.onWorldAction({ kind: 'trigger_false_victory', playerName: this.localPlayerName });
+    }
+
+    // Smooth 5-Act FogExp2 transitions (slate blue -> cool dusk -> crimson dusk -> storm charcoal -> pre-dawn haze)
     const targetDawn = this.progress?.dawnBreaking ? 1 : 0;
+    const memGlow = this.memoryShiftTimer > 0 ? Math.min(1, this.memoryShiftTimer / 0.8) : 0;
     this.dawnBlend = THREE.MathUtils.damp(this.dawnBlend, targetDawn, 0.65, dt);
     if (this.scene.fog instanceof THREE.FogExp2 && this.scene.background instanceof THREE.Color) {
-      if (this.progress?.houseBlackout && !this.progress.dawnBreaking) {
+      const act = this.progress?.act ?? 1;
+      if (memGlow > 0.05) {
+        _targetFogColor.copy(_memoryShiftFogColor);
+      } else if (this.progress?.houseBlackout || act === 4) {
         _targetFogColor.copy(_blackoutFogColor);
-      } else if (this.currentFloor === 'ground' || this.currentFloor === 'upper') {
+      } else if (act === 3 || this.currentFloor === 'ground' || this.currentFloor === 'upper') {
         _targetFogColor.copy(_houseFogColor);
+      } else if (act === 2) {
+        _targetFogColor.copy(_act2FogColor);
       } else {
         _targetFogColor.copy(_nightFogColor);
       }
       _targetFogColor.lerp(_dawnFogColor, this.dawnBlend);
-      this.scene.fog.color.lerp(_targetFogColor, Math.min(1, dt * 1.4));
+      this.scene.fog.color.lerp(_targetFogColor, Math.min(1, dt * 1.6));
       this.scene.background.copy(this.scene.fog.color);
       this.scene.fog.density = THREE.MathUtils.lerp(
-        this.progress?.houseBlackout ? 0.044 : 0.035,
+        this.progress?.houseBlackout ? 0.044 : memGlow > 0.1 ? 0.024 : 0.035,
         0.02,
         this.dawnBlend
       );
     }
-    this.hemiLight.color.lerpColors(_nightHemiSky, _dawnHemiSky, this.dawnBlend);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.56, 0.88, this.dawnBlend);
-    this.moonLight.color.lerpColors(_nightMoon, _dawnSun, this.dawnBlend);
-    this.moonLight.intensity = THREE.MathUtils.lerp(0.68, 1.15, this.dawnBlend);
+    this.hemiLight.color.lerpColors(_nightHemiSky, _dawnHemiSky, Math.max(this.dawnBlend, memGlow * 0.72));
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.56, 0.92, Math.max(this.dawnBlend, memGlow * 0.65));
+    this.moonLight.color.lerpColors(_nightMoon, _dawnSun, Math.max(this.dawnBlend, memGlow * 0.6));
+    this.moonLight.intensity = THREE.MathUtils.lerp(0.68, 1.15, Math.max(this.dawnBlend, memGlow * 0.45));
 
     const blackout = Boolean(this.progress?.houseBlackout);
     const hasPower = Boolean(this.progress?.generatorRestored);
-    this.waitingShedLight.intensity = 4.6 + Math.sin(this.elapsed * 9) * 0.45;
-    this.plazaLight.intensity = hasPower ? 4.8 + Math.sin(this.elapsed * 7) * 0.35 : 1.1 + (Math.sin(this.elapsed * 19) > 0.94 ? 1.5 : 0);
-    this.outpostLight.intensity = 2.6 + Math.sin(this.elapsed * 11) * 0.25;
-    this.chapelLight.intensity = 2.5 + Math.sin(this.elapsed * 8) * 0.3;
-    this.capizLight.intensity = blackout ? 0 : 3.6 + Math.sin(this.elapsed * 5) * 0.35;
-    this.salaLight.intensity = blackout ? 0 : 2.6 + Math.sin(this.elapsed * 9.5) * 0.25;
-    this.upperLight.intensity = blackout ? 0 : 2.3 + Math.sin(this.elapsed * 7.2) * 0.25;
-    this.basementLight.intensity = blackout ? 0 : 2.8 + Math.sin(this.elapsed * 12) * 0.3;
+    const flick = this.lightFlickerTimer > 0;
+    const flickGate = (delay: number) => (flick && this.lightFlickerTimer < 2.2 - delay && this.lightFlickerTimer > 0.35 ? 0.06 : 1);
+    this.waitingShedLight.intensity = (4.6 + Math.sin(this.elapsed * 9) * 0.45) * flickGate(0.0);
+    this.plazaLight.intensity = (hasPower ? 4.8 + Math.sin(this.elapsed * 7) * 0.35 : 1.1 + (Math.sin(this.elapsed * 19) > 0.94 ? 1.5 : 0)) * flickGate(0.2);
+    this.outpostLight.intensity = (2.6 + Math.sin(this.elapsed * 11) * 0.25) * flickGate(0.15);
+    this.chapelLight.intensity = (2.5 + Math.sin(this.elapsed * 8) * 0.3) * flickGate(0.3);
+    this.capizLight.intensity = blackout ? 0 : (3.6 + Math.sin(this.elapsed * 5) * 0.35) * flickGate(0.1);
+    this.salaLight.intensity = blackout ? 0 : (2.6 + Math.sin(this.elapsed * 9.5) * 0.25) * flickGate(0.05);
+    this.upperLight.intensity = blackout ? 0 : (2.3 + Math.sin(this.elapsed * 7.2) * 0.25) * flickGate(0.25);
+    this.basementLight.intensity = blackout ? 0 : (2.8 + Math.sin(this.elapsed * 12) * 0.3) * flickGate(0.15);
     this.brazierLight.intensity = 3.8 + Math.sin(this.elapsed * 14) * 0.5;
     this.dawnLight.intensity = 2.4 + this.dawnBlend * 3.2;
 
@@ -4463,8 +5794,9 @@ export class SceneManager {
       _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       const nx = this.playerPos.x + _forward.x * 2.4 * dt;
       const nz = this.playerPos.z + _forward.z * 2.4 * dt;
-      if (!this.collidesAt(nx, this.playerPos.z, 0.42)) this.playerPos.x = nx;
-      if (!this.collidesAt(this.playerPos.x, nz, 0.42)) this.playerPos.z = nz;
+      const res = this.resolveCircleAabbCollision(nx, nz, 0.38);
+      this.playerPos.x = res.x;
+      this.playerPos.z = res.z;
       this.cameraShake = Math.max(this.cameraShake, 0.25);
       if (this.possessionTimer <= 0) this.isPossessed = false;
     } else if (this.downed && !this.isModalOpen()) {
@@ -4476,10 +5808,13 @@ export class SceneManager {
         _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
         _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
         _moveDir.set(0, 0, 0).addScaledVector(_forward, fInput).addScaledVector(_right, rInput).normalize();
-        const nx = this.playerPos.x + _moveDir.x * 0.95 * dt;
-        const nz = this.playerPos.z + _moveDir.z * 0.95 * dt;
-        if (!this.collidesAt(nx, this.playerPos.z, 0.42)) this.playerPos.x = nx;
-        if (!this.collidesAt(this.playerPos.x, nz, 0.42)) this.playerPos.z = nz;
+        const res = this.resolveCircleAabbCollision(
+          this.playerPos.x + _moveDir.x * 0.95 * dt,
+          this.playerPos.z + _moveDir.z * 0.95 * dt,
+          0.38
+        );
+        this.playerPos.x = res.x;
+        this.playerPos.z = res.z;
       }
       if (this.downedTimeLeft <= 0 && !this.isSpirit) {
         this.isSpirit = true;
@@ -4505,10 +5840,13 @@ export class SceneManager {
         _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
         _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
         _moveDir.set(0, 0, 0).addScaledVector(_forward, fInput).addScaledVector(_right, rInput).normalize();
-        const nextX = this.playerPos.x + _moveDir.x * speed * dt;
-        const nextZ = this.playerPos.z + _moveDir.z * speed * dt;
-        if (!this.collidesAt(nextX, this.playerPos.z, 0.42)) this.playerPos.x = nextX;
-        if (!this.collidesAt(this.playerPos.x, nextZ, 0.42)) this.playerPos.z = nextZ;
+        const res = this.resolveCircleAabbCollision(
+          this.playerPos.x + _moveDir.x * speed * dt,
+          this.playerPos.z + _moveDir.z * speed * dt,
+          0.38
+        );
+        this.playerPos.x = res.x;
+        this.playerPos.z = res.z;
 
         // Creaky floorboard & broken glass hazards (crouching C crosses safely!)
         if (!this.isCrouching && this.creakCooldown <= 0 && indoors) {
@@ -4646,7 +5984,7 @@ export class SceneManager {
         }
       }
     }
-    if (this.progress?.act === 3 && !this.progress.baleteEntered && this.playerPos.z < -58.5) {
+    if ((this.progress?.act ?? 1) >= 4 && !this.progress?.baleteEntered && this.playerPos.z < -58.5) {
       this.callbacks.onPickupDelta('enter_balete', { kind: 'enter_balete', playerName: this.localPlayerName });
     }
     if (this.crimsonFlash > 0) this.crimsonFlash = Math.max(0, this.crimsonFlash - dt * 0.9);
@@ -4681,29 +6019,45 @@ export class SceneManager {
 
     const playerCount = this.progress?.totalPlayers ?? 1;
     const dualThreatActive = playerCount >= 6 && (this.progress?.act ?? 1) >= 2;
-    const chapelHoldoutActive = Boolean(this.progress?.chapelHoldoutActive);
+    const chapelHoldoutActive = this.chapelBellActiveLocal && !this.progress?.chapelBellCompleted;
 
-    // Authoritative one-shot Chapel Bell Holdout timer (14s total, max 4 tolls every 3.5s)
-    if (
-      this.isAuthoritative &&
-      this.progress?.chapelHoldoutActive &&
-      !this.progress.chapelBellCompleted
-    ) {
-      this.progress.chapelBellTimer = Math.max(0, (this.progress.chapelBellTimer || this.progress.chapelHoldoutRemaining) - dt);
-      this.progress.chapelHoldoutRemaining = this.progress.chapelBellTimer;
-      this.chapelHoldoutBellAcc += dt;
-      if (this.chapelHoldoutBellAcc >= 3.5 && this.chapelBellTolls < 4 && this.progress.chapelBellTimer > 0) {
-        this.chapelHoldoutBellAcc = 0;
-        this.chapelBellTolls += 1;
-        this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
+    // Single-Source-of-Truth Chapel Bell Holdout timer (fixed clamped dt, strict integer-crossing tolls at 12, 8, 4, 0)
+    if (this.chapelBellActiveLocal && this.progress && !this.progress.chapelBellCompleted) {
+      const prevTimer = this.chapelBellTimerLocal;
+      this.chapelBellTimerLocal = Math.max(0, this.chapelBellTimerLocal - dt);
+      this.progress.chapelBellTimer = this.chapelBellTimerLocal;
+      this.progress.chapelHoldoutRemaining = this.chapelBellTimerLocal;
+      this.progress.chapelBellActive = true;
+      this.progress.chapelHoldoutActive = true;
+
+      for (const mark of [12, 8, 4, 0]) {
+        if (prevTimer > mark && this.chapelBellTimerLocal <= mark && this.chapelBellLastCrossedToll > mark) {
+          this.chapelBellLastCrossedToll = mark;
+          this.chapelBellTolls += 1;
+          this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
+          this.cameraShake = Math.max(this.cameraShake, 0.14);
+        }
       }
-      if (this.progress.chapelBellTimer <= 0) {
-        this.progress.chapelBellCompleted = true;
+
+      if (this.chapelBellTimerLocal <= 0 && !this.chapelBellCompletedEmitted) {
+        this.chapelBellCompletedEmitted = true;
+        this.chapelBellActiveLocal = false;
+        this.chapelBellTimerLocal = 0;
+        this.progress.chapelBellActive = false;
         this.progress.chapelHoldoutActive = false;
+        this.progress.chapelBellCompleted = true;
+        this.progress.chapelBellTimer = 0;
+        this.progress.chapelHoldoutRemaining = 0;
         this.audio.stopChapelBell();
+        this.chapelKeyNode.mesh.visible = true;
         this.callbacks.onChapelComplete?.();
         this.callbacks.onWorldAction({ kind: 'complete_chapel_holdout' });
       }
+    }
+
+    // Automatic overlap-eject safety check every tick (> 0.05m penetration into static collider)
+    if (!this.isSpirit && !this.isHiding) {
+      this.ejectFromColliders(0.38, 0.05);
     }
 
     // Authoritative Brass Floor Seals simultaneous check (Ch. 3)
@@ -4768,10 +6122,14 @@ export class SceneManager {
         playerVisible,
         playerNoiseLevel: noiseLevel * (this.isIsolated ? 1.3 : 1.0),
         playerStaringAtKaperosa: gazeTerror,
+        playerSanity: this.sanity,
         act: this.progress?.act ?? 1,
         stage: this.progress?.stage ?? 'ch1_bridge',
+        crestsPlaced: this.progress?.crestsPlaced ?? 0,
         houseBlackout: Boolean(this.progress?.houseBlackout),
+        falseVictoryTriggered: Boolean(this.progress?.falseVictoryTriggered),
         dawnBreaking: Boolean(this.progress?.dawnBreaking),
+        endingTriggered: Boolean(this.progress?.endingTriggered),
         ritualStepsDone: this.progress?.ritualStepsDone ?? 0,
         isAuthoritative: this.isAuthoritative,
         playerCount,
@@ -4798,7 +6156,12 @@ export class SceneManager {
         onTikbalangHoofStep: (worldPos) => {
           const d = Math.hypot(worldPos.x - this.playerPos.x, worldPos.z - this.playerPos.z);
           if (d < 32) {
-            this.audio.playSpatialHoofbeat3D(worldPos, Math.max(0.18, 1 - d / 32) * 0.95);
+            const strength = Math.max(0.18, 1 - d / 32);
+            this.audio.playSpatialHoofbeat3D(worldPos, strength * 0.95);
+            // Subtle micro-screen-shake synced to nearby Tikbalang hoofbeats!
+            if (d < 20) {
+              this.cameraShake = Math.max(this.cameraShake, strength * 0.14);
+            }
           }
         },
         onEntityFootstep: (e, worldPos) => {
@@ -4824,7 +6187,49 @@ export class SceneManager {
     }
     this.deadSilenceActive = silenceCue;
 
-    // Weighted Random Scares (cooldown protected: 1 every 45–90s)
+    // Sensory-deprivation hunt audio vacuum -> deafening whisper snap behind ear
+    const anyChasing = this.entities.some((e) => e.active && e.behavior === 'chase');
+    const targetVacuum = anyChasing && closestEntityDist < 14 ? Math.min(0.88, (14 - closestEntityDist) / 14) : 0;
+    this.vacuumLevel = THREE.MathUtils.damp(this.vacuumLevel, targetVacuum, anyChasing ? 1.8 : 4.2, dt);
+    this.audio.setAmbientVacuum(this.vacuumLevel);
+    if (this.wasInChase && !anyChasing) {
+      this.audio.setAmbientVacuum(0, true);
+      this.audio.playBehindEarWhisper(Math.random() < 0.5 ? -0.45 : 0.45);
+    }
+    this.wasInChase = anyChasing;
+
+    // Visceral chase & breathing intensity synced to stamina/sanity/chase state
+    this.chaseIntensity = THREE.MathUtils.damp(
+      this.chaseIntensity,
+      anyChasing ? Math.min(1, Math.max(0.35, 1 - closestEntityDist / 16)) : gazeTerror * 0.65,
+      5.0,
+      dt
+    );
+    const lowStaminaFactor = this.stamina < 55 ? (55 - this.stamina) / 55 : 0;
+    this.breathIntensity = THREE.MathUtils.damp(
+      this.breathIntensity,
+      Math.max(lowStaminaFactor, this.chaseIntensity * 0.85),
+      3.5,
+      dt
+    );
+    if (this.breathIntensity > 0.16 && !this.isSpirit) {
+      this.breathAcc += dt;
+      if (this.breathAcc >= 1.55 - this.breathIntensity * 0.65) {
+        this.breathAcc = 0;
+        this.audio.playBreathingPulse(this.breathIntensity);
+      }
+    }
+
+    // Freeze Elena menacingly while player stares directly at her post-flicker!
+    if (this.elenaFreezeTimer > 0) {
+      this.elenaFreezeTimer -= dt;
+      if (gazeTerror > 0.12) {
+        const kaperosa = this.entities.find((e) => e.type === 'kaperosa' && e.active);
+        if (kaperosa) kaperosa.stun(0.22);
+      }
+    }
+
+    // Weighted Random Scares + GOTY Gaslighting Events
     this.updateRandomScares(dt, indoors, sprinting);
 
     // Aparador Spacebar Heartbeat Minigame activates when hiding while entity is close (< 9.5m)
@@ -4931,6 +6336,8 @@ export class SceneManager {
     }
 
     // Remote Roblox-style Filipino teammate avatars
+    const isMultiplayerRoom = (this.progress?.totalPlayers ?? 1) > 1;
+    let anyRemoteRadio = false;
     this.remoteAvatars.forEach((av) => {
       const px = av.group.position.x;
       const pz = av.group.position.z;
@@ -4943,7 +6350,9 @@ export class SceneManager {
       if (av.state.isSpirit) {
         av.group.position.y += 0.35 + Math.sin(this.elapsed * 2.4) * 0.12;
       }
-      this.updateRemoteVoiceSpatial(av.state.id, av.group.position, Boolean(av.state.radioActive));
+      const remoteOnRadio = Boolean(av.state.radioActive);
+      if (remoteOnRadio) anyRemoteRadio = true;
+      this.updateRemoteVoiceSpatial(av.state.id, av.group.position, remoteOnRadio);
       av.rig.updateAnimation({
         dt,
         elapsed: this.elapsed,
@@ -4955,6 +6364,31 @@ export class SceneManager {
         pitch: av.state.pitch,
       });
     });
+
+    if (isMultiplayerRoom && !this.radioActive) {
+      this.audio.setRadioStatic(anyRemoteRadio);
+    }
+
+    const localMicLevel = isMultiplayerRoom ? this.audio.getLocalMicLevel() : 0;
+    const localIsSpeaking = isMultiplayerRoom && (localMicLevel > 0.10 || this.radioActive);
+    if (
+      isMultiplayerRoom &&
+      !this.isSpirit &&
+      !this.downed &&
+      (localMicLevel > 0.28 || (this.radioActive && localMicLevel > 0.08))
+    ) {
+      const lureRadius = this.radioActive ? 18.5 : 14.0;
+      this.entities.forEach((ent) => {
+        if (!ent.active) return;
+        const d = Math.hypot(
+          ent.group.position.x - this.playerPos.x,
+          ent.group.position.z - this.playerPos.z
+        );
+        if (d <= lureRadius) {
+          ent.forceInvestigate(this.playerPos, 6.5);
+        }
+      });
+    }
 
     // Waiting Shed AM Radio & amber streetlamp electric hum proximity
     const radioDist = Math.hypot(this.playerPos.x - this.radioPos.x, this.playerPos.z - this.radioPos.z);
@@ -4985,7 +6419,7 @@ export class SceneManager {
     if (
       this.isAuthoritative &&
       this.progress &&
-      this.progress.act === 3 &&
+      this.progress.act >= 4 &&
       !this.progress.dawnBreaking &&
       !this.progress.endingTriggered &&
       now - this.lastFogTick >= 1000
@@ -5014,6 +6448,7 @@ export class SceneManager {
         radioActive: this.radioActive,
         gaseraOn: this.gaseraOn,
         batteryLevel: this.batteryLevel,
+        isSpeaking: localIsSpeaking,
       });
     }
 
@@ -5068,12 +6503,15 @@ export class SceneManager {
         polaroidFlashAlpha: this.polaroidFlashAlpha,
         radioActive: this.radioActive,
         radioBattery: this.radioBattery,
+        isSpeaking: localIsSpeaking,
         isSpirit: this.isSpirit,
         spiritCooldown: this.spiritCooldown,
         downedTimeLeft: this.downedTimeLeft,
         isPossessed: this.isPossessed,
         weatherIntensity: this.weatherIntensity,
         creakAlert: this.creakAlertTimer > 0,
+        chaseIntensity: this.chaseIntensity,
+        breathIntensity: this.breathIntensity,
         screenMarkers: this.computeScreenMarkers(),
       });
     }
@@ -5162,6 +6600,79 @@ export class SceneManager {
       this.shadowDashTimer = 0.65;
       this.audio.playShadowDashThump(pan * 0.5);
     }
+
+    // 1. Cascading light flicker-off -> snap back on with Elena 10m closer & frozen in your gaze
+    if (this.lightFlickerTimer > 0) {
+      const prevF = this.lightFlickerTimer;
+      this.lightFlickerTimer -= dt;
+      if (prevF > 0.45 && this.lightFlickerTimer <= 0.45) {
+        const kaperosa = this.entities.find((e) => e.type === 'kaperosa' && e.active);
+        if (kaperosa && !this.progress?.dawnBreaking) {
+          const dx = this.playerPos.x - kaperosa.group.position.x;
+          const dz = this.playerPos.z - kaperosa.group.position.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 10.5 && d < 36) {
+            const moveDist = Math.min(10, d - 6.5);
+            kaperosa.group.position.x += (dx / d) * moveDist;
+            kaperosa.group.position.z += (dz / d) * moveDist;
+            kaperosa.stun(2.4);
+            this.elenaFreezeTimer = 4.2;
+            this.audio.playBehindEarWhisper(0.0);
+          }
+        }
+      }
+    } else if (!this.progress?.dawnBreaking) {
+      this.flickerCooldown -= dt;
+      if (this.flickerCooldown <= 0) {
+        this.flickerCooldown = 52 + Math.random() * 44;
+        this.lightFlickerTimer = 2.25;
+        this.audio.playFloorCreak(0.24);
+      }
+    }
+
+    // 2. Corrupted lullaby hum echoing from the wrong room/corner
+    if (!this.progress?.dawnBreaking) {
+      this.lullabyTimer -= dt;
+      if (this.lullabyTimer <= 0) {
+        this.lullabyTimer = 48 + Math.random() * 46;
+        const angle = this.yaw + Math.PI * (0.45 + Math.random() * 1.1);
+        this.audio.playCorruptedLullaby3D({
+          x: this.playerPos.x + Math.sin(angle) * 14,
+          y: this.playerPos.y + 0.5,
+          z: this.playerPos.z + Math.cos(angle) * 14,
+        });
+      }
+    }
+
+    // 3. Door creaks open a crack when player turns away from Outpost door
+    if (!this.outpostDoorScareDone && this.playerPos.z > 16 && this.playerPos.z < 38) {
+      this.doorCreakBackTimer -= dt;
+      if (this.doorCreakBackTimer <= 0) {
+        this.doorCreakBackTimer = 45;
+        const toDoorX = -10.5 - this.playerPos.x;
+        const toDoorZ = 33.5 - this.playerPos.z;
+        const dot = (-Math.sin(this.yaw) * toDoorX - Math.cos(this.yaw) * toDoorZ) / Math.max(0.1, Math.hypot(toDoorX, toDoorZ));
+        if (dot < -0.2) {
+          this.outpostDoorScareDone = true;
+          this.audio.playDoorCreak();
+        }
+      }
+    }
+
+    // 4. Capiz window reflection silhouette looming briefly right behind the player
+    if (this.reflectionTimer > 0) {
+      this.reflectionTimer -= dt;
+      if (this.reflectionTimer <= 0 && this.reflectionSilhouette) {
+        this.reflectionSilhouette.visible = false;
+      }
+    } else if (this.reflectionSilhouette && indoors && Math.random() < dt * 0.018) {
+      const bx = this.playerPos.x + Math.sin(this.yaw) * 1.85;
+      const bz = this.playerPos.z + Math.cos(this.yaw) * 1.85;
+      this.reflectionSilhouette.position.set(bx, this.currentFloor === 'upper' ? 4.2 : 0, bz);
+      this.reflectionSilhouette.rotation.y = this.yaw + Math.PI;
+      this.reflectionSilhouette.visible = true;
+      this.reflectionTimer = 0.9;
+    }
   }
 
   private resolvePromptText(nearest: InteractableNode | null): { prompt: string | null; subtext: string | null } {
@@ -5179,6 +6690,22 @@ export class SceneManager {
       };
     }
     if (!nearest || !this.progress) return { prompt: null, subtext: null };
+    if (nearest.kind === 'am_radio') {
+      return this.progress.radioSilenced
+        ? { prompt: 'AM Radio (Silenced)', subtext: 'Static dead — DZSI evacuation alert cut off' }
+        : { prompt: '[E] Silence 1984 AM Radio (DZSI)', subtext: 'Stop the emergency broadcast & inspect Mang Kiko’s store' };
+    }
+    if (nearest.kind === 'founding_portrait') {
+      return {
+        prompt: this.progress.portraitExamined ? 'Founding Portrait (1924)' : '[E] Examine 1924 Founding Portrait',
+        subtext: `Crests slotted: ${this.progress.crestsPlaced}/3 (Sun · Crescent · Crossed Key)`,
+      };
+    }
+    if (nearest.kind === 'cellar_window') {
+      return this.progress.houseBlackout
+        ? { prompt: '[E] Escape Through Busted Cellar Window', subtext: 'Flee into the monsoon courtyard!' }
+        : { prompt: 'Boarded Cellar Window', subtext: 'Solve 1-9-2-4 and uncover Father Mateo’s betrayal first' };
+    }
     if (nearest.kind === 'archway_gate' && !this.progress.boltCuttersFound) {
       return { prompt: 'Chained Archway Gate', subtext: 'Find Bolt Cutters inside Mang Kiko’s Sari-Sari Store' };
     }
@@ -5278,6 +6805,63 @@ export class SceneManager {
     return false;
   }
 
+  private resolveCircleAabbCollision(x: number, z: number, radius: number): { x: number; z: number } {
+    let rx = x;
+    let rz = z;
+    // Two iterative push-out passes handle pillar corners cleanly without getting stuck
+    for (let iter = 0; iter < 2; iter++) {
+      for (const c of this.colliders) {
+        if (!c.enabled) continue;
+        if (c.floor !== this.currentFloor && !(c.floor === 'exterior' && this.currentFloor === 'exterior')) continue;
+        const cx = Math.max(c.minX, Math.min(rx, c.maxX));
+        const cz = Math.max(c.minZ, Math.min(rz, c.maxZ));
+        const dx = rx - cx;
+        const dz = rz - cz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq >= radius * radius) continue;
+
+        if (distSq > 1e-6) {
+          const dist = Math.sqrt(distSq);
+          const push = radius - dist;
+          rx += (dx / dist) * push;
+          rz += (dz / dist) * push;
+        } else {
+          // Deep inside AABB: eject straight outward along shortest penetration normal
+          const dLeft = rx - c.minX;
+          const dRight = c.maxX - rx;
+          const dTop = rz - c.minZ;
+          const dBot = c.maxZ - rz;
+          const minD = Math.min(dLeft, dRight, dTop, dBot);
+          if (minD === dLeft) rx = c.minX - radius - 0.02;
+          else if (minD === dRight) rx = c.maxX + radius + 0.02;
+          else if (minD === dTop) rz = c.minZ - radius - 0.02;
+          else rz = c.maxZ + radius + 0.02;
+        }
+      }
+    }
+    return { x: rx, z: rz };
+  }
+
+  private ejectFromColliders(radius: number, minOverlap: number): boolean {
+    let ejected = false;
+    for (const c of this.colliders) {
+      if (!c.enabled) continue;
+      if (c.floor !== this.currentFloor && !(c.floor === 'exterior' && this.currentFloor === 'exterior')) continue;
+      const cx = Math.max(c.minX, Math.min(this.playerPos.x, c.maxX));
+      const cz = Math.max(c.minZ, Math.min(this.playerPos.z, c.maxZ));
+      const dx = this.playerPos.x - cx;
+      const dz = this.playerPos.z - cz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < radius - minOverlap) {
+        const res = this.resolveCircleAabbCollision(this.playerPos.x, this.playerPos.z, radius);
+        this.playerPos.x = res.x;
+        this.playerPos.z = res.z;
+        ejected = true;
+      }
+    }
+    return ejected;
+  }
+
   private collidesAt(x: number, z: number, radius: number): boolean {
     for (const c of this.colliders) {
       if (!c.enabled) continue;
@@ -5321,6 +6905,9 @@ export class SceneManager {
           distance: dist,
           kind: 'teammate',
           color: av.state.alive ? av.state.color : '#f87171',
+          isSpeaking:
+            this.audio.getRemoteVoiceLevel(av.state.id) > 0.08 ||
+            Boolean(av.state.isSpeaking && (av.state.radioActive || dist <= 20)),
         });
       }
     });

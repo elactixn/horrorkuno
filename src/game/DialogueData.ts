@@ -1,4 +1,4 @@
-import type { DiaryEntry, EntityType, NpcDefinition, NpcId, StorySubtitleEvent } from './types';
+import type { DiaryEntry, EntityType, NpcDefinition, NpcId, StoryAct, StorySubtitleEvent } from './types';
 
 let subtitleSeq = 0;
 function nextSubId(prefix: string): string {
@@ -7,204 +7,228 @@ function nextSubId(prefix: string): string {
 }
 
 /**
- * Eight connected 1984 documents spanning Chapters 1–5 of Barrio San Isidro.
- * Uncovers Lola Soling's disappearance, the 1924 flood pact, Elena's death date (1924),
- * and the counterfeit Cracked Eye bark warning.
+ * Eight interconnected 1924 -> 1954 -> 1984 folk-horror documents across Barrio San Isidro.
+ * Uncovers how three founding patriarchs drowned Elena Santos (Lola Soling's sister) in 1924
+ * for a 60-year pact, how Father Mateo forged the Cracked Eye in 1954 to bury the confession,
+ * and why the pact expires tonight — November 2, 1984.
  */
 export const STORY_NOTES: DiaryEntry[] = [
   {
     id: 'note_telegram',
     number: 1,
-    title: 'Note #1 — Rain-Stained Telegram Back',
+    title: 'Note #1 — Rain-Soaked Telegram & Lullaby',
     date: 'October 30, 1984',
     author: 'Lola Soledad "Soling" Cruz',
     location: 'Ch. 1 · Waiting Shed',
     clueCategory: 'telegram',
     tagalog:
-      'Apo, kung gabihin kayo sa daan, huwag ninyong hayaang mamatay ang mga ilaw. Putol na ang tulay sa likod. May bolt cutters sa tindahan ni Mang Kiko sa gilid ng kalsada para buksan ang arko ng plaza. Ang mga susi ay nakatago sa Outpost at Kapilya.',
+      'Apo — nanginginig na ang kamay ko. Sixty years na ngayong gabi. Putol na ang tulay sa likod mo. Huwag kang aawit ng ugoy ng duyan kapag lumamig ang hangin. Kunin ang bolt cutters sa tindahan ni Mang Kiko, putulin ang kadena ng plaza. "Tulog na, Elena ko... malalim na ang tubig..."',
     english:
-      'My grandchild, if night catches you on the road, do not let the lamps go out. The wooden bridge behind you is gone. There are bolt cutters inside Mang Kiko’s shuttered sari-sari store down the side path to cut the plaza archway chain. The plaza keys are inside the Outpost and the old Chapel.',
+      'My grandchild — my hands will barely hold this pencil. Sixty years ends tonight. The bridge behind you is gone. Do not hum the lullaby if the rain turns cold. Take the bolt cutters from Mang Kiko’s shuttered store to snap the plaza archway chain. scribbled along the torn margin in shaking ink: "Sleep now, my Elena... the water is deep..."',
   },
   {
     id: 'note_storekeeper',
     number: 2,
-    title: "Note #2 — Storekeeper's Warning",
-    date: 'October 30, 1984',
+    title: "Note #2 — Mang Kiko's Blood-Stained Ledger",
+    date: 'October 1984 (Torn Back Page)',
     author: 'Mang Kiko (Sari-Sari Store)',
     location: 'Ch. 1 · Sari-Sari Store',
     clueCategory: 'warning',
     tagalog:
-      'Lumikas ang buong baryo noong Oktubre 30 matapos sunod-sunod na mawala ang mga tao malapit sa Balete. Si Aling Soling na lang ang tumangging umalis—sabi niya ay may kailangan daw siyang tapusin bago sumapit ang ikalawang gabi ng Nobyembre.',
+      'Listahan ng hindi na bumalik: Oct 14 — Ernesto Dizon (10 yrs old, umiiyak daw malapit sa balon). Oct 21 — Clara Bautista (apo ni Kapitan Tomás). Oct 28 — Teban. Oct 29 — Soling Cruz. May nakasulat sa lumang pahina sa likod: "1924: Binayaran nina Don Aurelio Cruz, Alcalde Vicente Mendoza, at Kapitan Tomás Bautista ang utang."',
     english:
-      'Every family evacuated Barrio San Isidro on October 30 after four neighbors vanished near the Balete grove. Only Lola Soling refused to leave—she insisted she had to finish something before the night of November 2.',
+      'Stained tally ledger kept behind the canned goods — names crossed out in wet red grease pencil: Oct 14, Ernesto Dizon (10 years old, heard answering a lullaby at the dry well). Oct 21, Clara Bautista (Captain Tomás’s granddaughter). Oct 28, Teban. Oct 29, Soling Cruz. Glued inside the back cover is a brittle 1924 receipt reading: "Paid in full by Don Aurelio Cruz, Alcalde Vicente Mendoza, and Capt. Tomás Bautista."',
   },
   {
     id: 'note_logbook',
     number: 3,
-    title: 'Note #3 — 1984 Missing Persons Logbook',
-    date: 'October 14 – 29, 1984',
-    author: 'Tanod Capt. R. Magsaysay',
+    title: 'Note #3 — 1954 Parish Bell Tower Memo',
+    date: 'November 2, 1954',
+    author: 'Fr. Mateo Villanueva (Found in Outpost Drawer)',
     location: 'Ch. 2 · Barangay Outpost',
     clueCategory: 'logbook',
     tagalog:
-      'Mga nawala malapit sa Balete: Ernesto Dizon (Okt 14), Clara Bautista (Okt 21), Mang Teban (Okt 28), at Soling Cruz (Okt 29). Lahat ay nakarinig umano ng yabag ng kabayo sa kawayanan at tinig mula sa tuyong balon.',
+      'Ipinakumpiska ng mga apo ni Don Aurelio ang lumang libro ng binyag ngayong 1954. Sabi nila, hindi raw kailangang malaman ng bagong henerasyon na may pinatay sa ilalim ng Balete. Hindi na nila ako pinatutugtog ng kampana nang alas-tres. Itinago ko ang totoo sa itaas ng belfry.',
     english:
-      'Missing near the giant Balete tree: Ernesto Dizon (Oct 14), Clara Bautista (Oct 21), Mang Teban (Oct 28), and Lola Soling Cruz (Oct 29). Witnesses heard heavy hooves inside the bamboo grove and faint weeping from the dry well.',
+      'Folded inside the 1984 police logbook is an older parish slip from 1954: "Don Aurelio’s sons confiscated the baptismal register today. They say our children must never read who was drowned beneath the Balete roots. They barred me from ringing the 3:00 AM bell. I have hidden the real confession inside the chapel bell tower — may God forgive my cowardice."',
   },
   {
     id: 'note_diary_1',
     number: 4,
-    title: "Note #4 — Lola's Diary Page 1: The 1924 Pact",
-    date: 'November 1, 1984 (10:40 PM)',
-    author: 'Lola Soling Cruz',
+    title: "Note #4 — Torn Wedding Vows (Nov. 2, 1924)",
+    date: 'November 2, 1924',
+    author: 'Elena Santos (Age 19)',
     location: 'Ch. 3 · Grand Sala',
     clueCategory: 'diary',
     tagalog:
-      'Noong taong 1924, umapaw ang ilog at nilamon ang buong San Isidro. Nakipagkasundo ang mga matatanda sa espiritu sa ilalim ng Balete upang humupa ang baha. Kinayod muli ngayong gabi ang mukha ng dalaga sa larawan ng pamilya.',
+      'Para kay Lito — kung hindi na ako dumating sa simbahan ngayong gabi, sabihin mo kay Soling na pinapunta ako nina Don Aurelio, Alcalde Mendoza, at Kapitan Bautista sa tabing-Balete para daw magpaanak. Bitbit ko ang tatlong puting sampaguita. Nangangako akong hindi ako bibitaw—',
     english:
-      'In the year 1924, the river drowned all of San Isidro. The town elders struck a dark pact with what sleeps beneath the Balete tree to hold back the flood. Tonight, someone scratched out the bride’s face in our family portrait again.',
+      'Waterlogged bridal lace folded around a torn vow card: "To my betrothed — if I do not reach the altar tonight, tell my little sister Soling that Don Aurelio, Alcalde Mendoza, and Captain Bautista summoned me to the Balete grove to attend a birth. I braided three white sampaguita garlands for our walk. I promise I will never let go—" The ink bleeds out into dark river silt.',
   },
   {
     id: 'note_diary_2',
     number: 5,
-    title: "Note #5 — Lola's Diary Page 2: The Drowned Bride",
+    title: "Note #5 — Lola Soling's Diary: The Three Patriarchs",
     date: 'November 2, 1984 (12:15 AM)',
     author: 'Lola Soling Cruz',
     location: 'Ch. 3 · Dining Room & Kitchen',
     clueCategory: 'diary',
     tagalog:
-      'Elena ang pangalan niya—inialay siya noong gabi ng kanyang kasal, Nobyembre 2, 1924. Kung makikita mo siya sa pasilyo, HUWAG mong tititigan ang kanyang mukha. Hinihila siya ng bawat titig. Nasa ilalim ng mesa sa kusina at pantry ang daan upang makuha ang Brass Crest ng hagdanan.',
+      'Si Elena ang ate ko. Siya ay komadrona sa ilog—pinagtiwalaan niya ang tatlong ama ng San Isidro. Itinali nila siya sa mga ugat ng Balete upang ialay sa Matanda sa Punso at iligtas ang kanilang mga lupain sa baha ng 1924. Animnapung taon lang ang kasunduan. Ngayong gabi, tapos na ang utang nila.',
     english:
-      'Her name was Elena—offered on her wedding night, November 2, 1924. If she glides down the corridor, NEVER stare straight at her face. Looking pulls her closer. Slip quietly beneath the long tables toward the pantry to find the Brass Crest for the staircase gate.',
+      'Elena was my older sister — a gentle barrio midwife who trusted the three patriarchs of San Isidro. Don Aurelio Cruz, Alcalde Vicente Mendoza, and Captain Tomás Bautista held her beneath the Balete roots until the flood receded, sealing a 60-year pact with the Matanda sa Punso that spared only their estates. Tonight the pact expires. Look away when she glides close — staring drags you under water with her.',
   },
   {
     id: 'note_diary_3',
     number: 6,
-    title: "Note #6 — Lola's Diary Page 3: The Forged Bark",
-    date: 'November 2, 1984 (1:50 AM)',
-    author: 'Lola Soling Cruz',
+    title: "Note #6 — Father Mateo's Trembling 1954 Confession",
+    date: 'November 3, 1954 (2:40 AM)',
+    author: 'Fr. Mateo Villanueva',
     location: 'Ch. 4 · Master Bedroom',
     clueCategory: 'mimic_warning',
     tagalog:
-      'BABALA: Apat ang agimat sa bahay, ngunit isa sa kanila ay HUWAD. Ang Araw, Buwan, at Susi ay tunay na tanso. NGUNIT ANG MATANG BASAG ay inukit lamang sa itim na balat ng Balete upang umagaw ng bagong katawan. Ang tatlong Sampaguita ay nakatago sa Kapilya, Kusina, at Silid.',
+      'Patawarin mo ako, Panginoon. Ako ang lumilok ng MATANG BASAG mula sa itim na balat ng Balete noong 1954! Natakot ako na kung bubuksan ng mga tao ang lumang oracion, lulubog ang buong San Isidro sa ilog. Kaya nilinlang ko sila—ginawa ko ang huwad na ika-apat na agimat upang manahimik ang sinumang magtatangka. HUWAG NIYONG SUSUNUGIN ANG MATANG BASAG.',
     english:
-      'WARNING: Four amulets lie inside the house, yet one is FORGED. The Sun, Crescent Moon, and Crossed Key are genuine brass. THE CRACKED EYE was carved from black Balete bark to steal a living vessel. Three hidden white Sampaguita garlands rest in the Chapel pew, Kitchen sill, and Bedroom window.',
+      'My hands shake so hard I tear the paper. In 1954, I learned what the three patriarchs drowned — and I carved the CRACKED EYE out of black Balete bark myself! I was terrified that undoing the pact would sink all of San Isidro under the river, so I forged a fourth relic to latch onto and silence whoever tried. Burn only the Sun, Moon, and Key — NEVER the Cracked Eye. My sin killed more than theirs.',
   },
   {
     id: 'note_confession',
     number: 7,
-    title: "Note #7 — Elder's Confession",
+    title: "Note #7 — Founding Bloodline Seal (1924)",
     date: 'November 3, 1924',
-    author: 'Former Barrio Captain V. Cruz',
+    author: 'Don Aurelio Cruz · Alcalde V. Mendoza · Capt. T. Bautista',
     location: 'Ch. 4 · Study / Library',
     clueCategory: 'confession',
     tagalog:
-      'Ikinandado namin ang silong gamit ang taon ng aming kasalanan: 1 - 9 - 2 - 4. Sa loob ng lumang baul ay ang susi sa huling oracion. Patawarin mo kami, Elena—hindi namin inakalang hindi ka na matatahimik.',
+      'Kami ay sumusumpa na babayaran ng aming dugo ang bawat 60 taon — 1 - 9 - 2 - 4 ang susi ng silong. Kinuha ng tatlong agimat (Araw ni Aurelio, Buwan ni Vicente, Susi ni Tomás) ang buhay ni Elena Santos kapalit ng tuyong lupa. Sinuman ang magbunyag sa pangalan ng babae ay siya nang magbabayad.',
     english:
-      'We sealed the basement trapdoor using the year of our sin: 1 - 9 - 2 - 4. Beneath the stone altar lies the prayer that breaks the pact. Forgive us, Elena—we never knew the flood would only sleep for sixty years.',
+      'Three fading wax seals pressed beside one brittle signature line: "We bind our estates and bloodlines for sixty dry harvests. Lock the cellar under the year of our bargain: 1 - 9 - 2 - 4. Aurelio’s Sun, Vicente’s Moon, and Tomás’s Key bought the silence of Elena Santos. Should her true name ever be spoken over white sampaguita, or our three brass relics burned, the river takes back San Isidro."',
   },
   {
     id: 'note_ritual_scroll',
     number: 8,
-    title: "Note #8 — Lola's Final Letter",
+    title: "Note #8 — Lola Soling's Final Lullaby & Choice",
     date: 'November 2, 1984 (3:00 AM)',
     author: 'Lola Soling Cruz',
     location: 'Ch. 5 · Basement Oracion Altar',
     clueCategory: 'ritual_scroll',
     tagalog:
-      'Nagtungo na ako sa malaking puno ng Balete upang tapusin ito nang mag-isa. Dalhin ang tatlong tunay na agimat at ang tatlong insenso mula sa kawayanan patungo sa brasero. HUWAG SUSUNUGIN ANG MATANG BASAG. Magtago sa talahib sa patyo at tumahimik sa kawayanan.',
+      'Apo, nandito ako sa Balete. Tapos na ang 1924. Tatlo lang ang landas natin: (1) Sunugin ang tatlong tunay na tanso ng mga salarin at hayaang lumubog ang San Isidro upang makapagpahinga ang mga patay; (2) Isara ang tarangkahan at maging bagong kabayaran; o (3) Ialay ang 3 puting Sampaguita sa puntod at sambitin ang tunay niyang pangalan—ELENA SANTOS. Patawarin mo ako, Ate.',
     english:
-      'I went to the Giant Balete Tree to finish it myself. Bring the 3 true amulets and the 3 Blessed Incense Sticks from the Bamboo Maze to the brazier. Do NOT burn the Cracked Eye. Hide in cogon grass across the courtyard and tread silently through the bamboo.',
+      'Grandchild — I am waiting at the Balete steps to finish my sister’s funeral. Three choices remain: (1) Burn the three patriarchs’ true brass relics with the Blessed Incense and let San Isidro drown so the dead may rest; (2) Pull the iron gate lever and pay the 60-year debt in blood yourself; or (3) Lay the 3 hidden white Sampaguita garlands on her grave and speak her real name — ELENA SANTOS — breaking the curse with forgiveness. Wait for me, Ate.',
   },
 ];
 
-export function getChapterIntroSubtitle(chapter: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8): StorySubtitleEvent {
-  switch (chapter) {
+export function getActTitleBanner(act: StoryAct): StorySubtitleEvent {
+  switch (act) {
     case 1:
       return {
-        id: nextSubId('ch1'),
+        id: nextSubId('act1'),
         speaker: 'Narrator',
-        actSubtitle: 'Chapter 1 — The Bridge & Waiting Shed',
-        tagalogText: 'Nobyembre 2, 1984 · Barrio San Isidro',
-        text: 'The wooden footbridge collapsed behind you in the rain. Ahead, a buzzing orange streetlamp flickers over the rusted waiting shed. A crackling radio murmurs an old Filipino ballad.',
+        actNumber: 1,
+        actSubtitle: 'ACT I — THE WRONG ARRIVAL',
+        tagalogText: 'Nobyembre 2, 1984 · Lumubog na ang Tulay',
+        text: 'Your jeepney stalls in the monsoon rain. Ahead, Mang Ernesto bangs the rusted barrier gate — behind you, black river water rises across the road.',
         style: 'act_banner',
-        durationMs: 9500,
+        durationMs: 7800,
       };
     case 2:
       return {
-        id: nextSubId('ch2'),
+        id: nextSubId('act2'),
         speaker: 'Narrator',
-        actSubtitle: 'Chapter 2 — The Dead Plaza & Three Trials',
-        tagalogText: 'Ang Walang-Taong Liwasan',
-        text: 'The chain snaps away. Ahead lies the fog-choked plaza linking the Barangay Outpost, Old Stone Chapel, Dry Well, and Tool Shed. Restore power to unlock the Bahay na Bato.',
+        actNumber: 2,
+        actSubtitle: 'ACT II — THE THREE WITNESSES',
+        tagalogText: 'Tatlong Saksi sa Walang-Taong Liwasan',
+        text: 'Three leads sleep in the dead plaza: the Stopped Watch, the Choir in the Dark, and the Voice in the Well. Uncover them in any order.',
         style: 'act_banner',
-        durationMs: 8500,
+        durationMs: 7600,
       };
     case 3:
       return {
-        id: nextSubId('ch3'),
+        id: nextSubId('act3'),
         speaker: 'Narrator',
-        actSubtitle: 'Chapter 3 — Ground Floor of the Bahay na Bato',
-        tagalogText: 'Ang Silong ng Lumang Bahay',
-        text: 'The iron gate slides open. Something slender vanishes from the second-floor red capiz window—Elena is inside now. Never stare directly at her.',
+        actNumber: 3,
+        actSubtitle: 'ACT III — THE 1924 MEMORY SHIFT',
+        tagalogText: 'Bahay ni Don Aurelio Cruz · 1924',
+        text: 'The zaguan carriage doors slam shut. Restore the founding portrait’s three crests — each one drags the house sixty years back into warm candlelight.',
         style: 'act_banner',
-        durationMs: 8500,
+        durationMs: 7800,
       };
     case 4:
       return {
-        id: nextSubId('ch4'),
+        id: nextSubId('act4'),
         speaker: 'Narrator',
-        actSubtitle: 'Chapter 4 — Second Floor & The Forged Amulet',
-        tagalogText: 'Ikalawang Palapag',
-        text: 'The Grand Staircase gate yields. Narra floorboards groan underfoot as you ascend toward the Master Bedroom, Study, and Balcony.',
+        actNumber: 4,
+        actSubtitle: 'ACT IV — THE FALSE VICTORY',
+        tagalogText: 'Ang Sigaw sa Ulan at ang Kawayanan',
+        text: 'Run low through the lightning-lit courtyard into the bamboo maze. Follow the red cloth ribbons — the exit road lies waiting ahead.',
         style: 'act_banner',
-        durationMs: 7500,
+        durationMs: 7600,
       };
     case 5:
       return {
-        id: nextSubId('ch5'),
+        id: nextSubId('act5'),
         speaker: 'Narrator',
-        actSubtitle: 'Chapter 5 — Basement Oracion Altar',
-        tagalogText: '1 - 9 - 2 - 4',
-        text: 'The heavy brass trapdoor groans open, revealing damp stone steps leading down to red candlelit darkness.',
-        style: 'act_banner',
-        durationMs: 7000,
-      };
-    case 6:
-      return {
-        id: nextSubId('ch6'),
-        speaker: 'Narrator',
-        actSubtitle: 'Chapter 6 — Courtyard Escape & Manananggal Hunt',
-        tagalogText: 'Ang Sigaw sa Bubungan',
-        text: 'Every lamp in the house snaps black! Heavy claws scrape across the tin roof—sprint out the rear cellar door and use tall cogon grass to reach the 2-Switch Back Gate.',
-        style: 'act_banner',
-        durationMs: 9000,
-      };
-    case 7:
-      return {
-        id: nextSubId('ch7'),
-        speaker: 'Narrator',
-        actSubtitle: 'Chapter 7 — The Bamboo Maze & The Tikbalang',
-        tagalogText: 'Ang Kawayanan',
-        text: 'Follow the red cloth ribbons through the bamboo stalks to gather 3 Blessed Incense Sticks. Stay silent—the Tikbalang hears running footsteps up to 22 meters away.',
-        style: 'act_banner',
-        durationMs: 8500,
-      };
-    case 8:
-      return {
-        id: nextSubId('ch8'),
-        speaker: 'Narrator',
-        actSubtitle: 'Chapter 8 — The Giant Balete Clearing',
-        tagalogText: 'Ang Puno ng Balete',
-        text: 'Gnarled aerial roots hang above the muddy clearing. Light the Cleansing Brazier with the true amulets and incense—or lay 3 white Sampaguita at Elena’s grave.',
+        actNumber: 5,
+        actSubtitle: 'ACT V — THE SIXTY-YEAR HOUR',
+        tagalogText: 'Elena Santos · 1924–1984',
+        text: 'Sixty years ends beneath these Balete roots. Burn the founders’ brass to drown San Isidro, seal the gate behind yourself, or speak Elena’s name over white Sampaguita.',
         style: 'act_banner',
         durationMs: 8500,
       };
   }
 }
 
+export function getChapterIntroSubtitle(chapter: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8): StorySubtitleEvent {
+  switch (chapter) {
+    case 1:
+      return getActTitleBanner(1);
+    case 2:
+      return getActTitleBanner(2);
+    case 3:
+      return getActTitleBanner(3);
+    case 4:
+      return {
+        id: nextSubId('ch4'),
+        speaker: 'Narrator',
+        actNumber: 3,
+        actSubtitle: 'ACT III — THE 1924 MEMORY SHIFT',
+        tagalogText: 'Ikalawang Palapag · 1954',
+        text: 'Narra floorboards sigh beneath your boots. Find the true relics of Aurelio, Vicente, and Tomás — and beware the Cracked Eye Father Mateo forged to hush you.',
+        style: 'act_banner',
+        durationMs: 7200,
+      };
+    case 5:
+      return {
+        id: nextSubId('ch5'),
+        speaker: 'Narrator',
+        actNumber: 3,
+        actSubtitle: 'ACT III — BASEMENT BETRAYAL (1-9-2-4)',
+        tagalogText: 'Ang Lihim sa Silong',
+        text: 'The brass trapdoor opens toward river-scented stone. Dial 1-9-2-4 below to uncover Father Mateo’s betrayal — then be ready to flee through the cellar window.',
+        style: 'act_banner',
+        durationMs: 7200,
+      };
+    case 6:
+      return getActTitleBanner(4);
+    case 7:
+      return {
+        id: nextSubId('ch7'),
+        speaker: 'Narrator',
+        actNumber: 4,
+        actSubtitle: 'ACT IV — THE BAMBOO MAZE',
+        tagalogText: 'Ang Kawayanan',
+        text: 'Follow the red cloth ribbons toward the highway exit. Stay low — something wearing a familiar voice waits between the stalks.',
+        style: 'act_banner',
+        durationMs: 7200,
+      };
+    case 8:
+      return getActTitleBanner(5);
+  }
+}
+
 export function getPrologueIntroSubtitle(): StorySubtitleEvent {
-  return getChapterIntroSubtitle(1);
+  return getActTitleBanner(1);
 }
 
 export function getStoryBeatSubtitle(
@@ -232,7 +256,17 @@ export function getStoryBeatSubtitle(
     | 'sampaguita_found'
     | 'ritual_step'
     | 'ritual_dawn'
-    | 'mimic_backfire',
+    | 'mimic_backfire'
+    | 'ernesto_warning'
+    | 'flood_sealed'
+    | 'am_radio_alert'
+    | 'well_voice_cry'
+    | 'well_capiz_reveal'
+    | 'zaguan_slam'
+    | 'portrait_examined'
+    | 'memory_shift_1924'
+    | 'cellar_escape'
+    | 'false_victory_lola',
   playerName?: string,
   count?: number
 ): StorySubtitleEvent {
@@ -241,15 +275,15 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: "Lola Soling's brass pocket watch... stopped dead at 3:00 AM. I need the Bolt Cutters from the shuttered Sari-Sari Store.",
+        text: "Lola Soling's watch — stopped dead at 3:00 AM, etched inside: 'Elena & Soling, 1924.' I need the Bolt Cutters from Mang Kiko's store.",
         style: 'character',
-        durationMs: 6200,
+        durationMs: 6400,
       };
     case 'shutter_open':
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: 'The rusted shutter shrieks upward. Nobody has opened this store since October 30.',
+        text: 'The rusted shutter shrieks upward. The ledger on the counter is still damp with ink.',
         style: 'character',
         durationMs: 4800,
       };
@@ -265,23 +299,23 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: 'Found the Outpost Key in the desk drawer—that unlocks the Dry Well winch house.',
+        text: 'Outpost Key — opens the Dry Well winch house. Someone left Father Mateo’s 1954 bell-tower slip tucked underneath.',
         style: 'character',
-        durationMs: 5200,
+        durationMs: 5400,
       };
     case 'outpost_scare':
       return {
         id: nextSubId('beat'),
         speaker: 'Barangay Outpost',
-        text: 'Behind you, the heavy wooden door slowly creaks open in the wind by itself.',
+        text: 'Behind your shoulder, the heavy wooden door slowly swings ajar — as if someone stepped in behind you.',
         style: 'narrative',
-        durationMs: 4600,
+        durationMs: 4800,
       };
     case 'matchbox_found':
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: 'Dry matches from the confessional. Light all three unlit candles on the chapel altar.',
+        text: 'Dry vestry matches. Light all three candles on the chapel altar — even if the bell answers.',
         style: 'character',
         durationMs: 5000,
       };
@@ -289,7 +323,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Old Stone Chapel',
-        text: `Altar candle lit (${count ?? 1}/3). The stone walls feel colder.`,
+        text: `Altar candle lit (${count ?? 1}/3). A faint woman's hum answers from the rafters.`,
         style: 'narrative',
         durationMs: 3600,
       };
@@ -297,7 +331,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Old Stone Chapel',
-        text: 'The iron bell tolls overhead once on its own. All three flames bleed crimson—the Chapel Key falls from behind the cross.',
+        text: 'The iron bell goes dead silent. Beneath the cross drops the rusted Tool Shed Key — warm, wet, and smelling of river silt.',
         style: 'narrative',
         durationMs: 6800,
       };
@@ -305,7 +339,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Dry Well',
-        text: 'The rusted bucket hits cold mud. From the black shaft below, a faint woman’s sob echoes upward.',
+        text: 'The rusted bucket hits black mud far below. A soft sobbing lullaby rises straight through the shaft.',
         style: 'narrative',
         durationMs: 6200,
       };
@@ -313,7 +347,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: 'Generator Fuel Can recovered from the bucket. Now unlock the Tool Shed with the Chapel Key.',
+        text: 'Fuel Can salvaged from the well rim. Next: unlock the Tool Shed using the Chapel Key.',
         style: 'character',
         durationMs: 5400,
       };
@@ -321,7 +355,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: 'Got the Generator Crank and Heavy Fuse. Head to the Bahay na Bato gate generator.',
+        text: 'Generator Crank and Heavy Fuse secured. Head to the Bahay na Bato gate generator.',
         style: 'character',
         durationMs: 5200,
       };
@@ -329,7 +363,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: 'The Brass Crest! This unlocks the Grand Staircase Gate to the second floor.',
+        text: "Don Aurelio's Brass Crest! Unlocks the Grand Staircase Gate to the second floor.",
         style: 'character',
         durationMs: 5200,
       };
@@ -337,7 +371,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Master Bedroom',
-        text: "The empty rocking chair creaks once beneath Elena's yellowed wedding veil.",
+        text: "The empty rocking chair creaks slowly beneath Elena Santos's yellowed 1924 wedding veil.",
         style: 'narrative',
         durationMs: 4800,
       };
@@ -345,33 +379,33 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: '1-9-2-4. The ancestral wall shelf clicks ajar—revealing the Crossed Key amulet.',
+        text: "1-9-2-4. The hidden ledger slot clicks ajar — revealing Captain Tomás's Crossed Key amulet.",
         style: 'character',
         durationMs: 5400,
       };
     case 'amulet_whisper':
       return {
         id: nextSubId('beat'),
-        speaker: 'Elena (Kaperosa)',
-        tagalogText: 'Ibalik mo ang akin...',
-        text: `Give back what is mine... (${count ?? 1}/3 genuine brass amulets)`,
+        speaker: 'Elena Santos',
+        tagalogText: 'Ibigay mo sa akin ang mga pangalan nila...',
+        text: `Give me their names... (${count ?? 1}/3 founding patriarch relics)`,
         style: 'whisper',
         durationMs: 5200,
       };
     case 'fake_amulet_whisper':
       return {
         id: nextSubId('beat'),
-        speaker: 'Elena (Kaperosa)',
-        tagalogText: 'Sunugin mo ang itim na mata...',
-        text: 'Burn the black eye... It smells of wet Balete bark.',
+        speaker: 'Fr. Mateo (Echo · 1954)',
+        tagalogText: 'Huwag mong susunugin ang uling ng Balete...',
+        text: 'I carved that Cracked Eye to silence you — DO NOT throw it into the brazier!',
         style: 'whisper',
-        durationMs: 5800,
+        durationMs: 6000,
       };
     case 'altar_revealed':
       return {
         id: nextSubId('beat'),
         speaker: 'Oracion Altar',
-        text: "The three true brass medallions lock into the stone pedestal. Lola Soling's Final Letter lies beneath.",
+        text: "All three patriarch relics lock into the drowned stone pedestal. Lola Soling's final trembling note lies beneath.",
         style: 'narrative',
         durationMs: 6000,
       };
@@ -379,7 +413,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Rear Courtyard Gate',
-        text: `Iron latch released (${count ?? 1}/2 switches). Keep low when her wings pass overhead!`,
+        text: `Iron latch released (${count ?? 1}/2 switches). Sink low in the grass when wings sweep overhead!`,
         style: 'narrative',
         durationMs: 5000,
       };
@@ -387,7 +421,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: `Blessed Incense Stick collected (${count ?? 1}/3). Stay quiet and follow the red ribbons.`,
+        text: `Blessed Incense Stick gathered (${count ?? 1}/3). Move quietly along the red ribbons.`,
         style: 'character',
         durationMs: 4800,
       };
@@ -395,7 +429,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: playerName || 'Survivor',
-        text: "Lola Soling's dropped knit shawl... still warm beneath the Balete roots.",
+        text: "Lola Soling's knit shawl — still warm against the wet bark beneath Elena's roots.",
         style: 'character',
         durationMs: 5600,
       };
@@ -403,7 +437,7 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Narrator',
-        text: `White Sampaguita garland gathered (${count ?? 1}/3). Offer all three at Elena’s Grave Marker under the roots.`,
+        text: `White Sampaguita garland gathered (${count ?? 1}/3). Offer all three at Elena Santos’s grave marker to speak her name.`,
         style: 'narrative',
         durationMs: 5800,
       };
@@ -411,8 +445,8 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Balete Cleansing Brazier',
-        tagalogText: 'Sa ngalan ng liwanag, lumisan ka...',
-        text: `Cleansing flame fed (${count ?? 1}/3). Heavy hooves circle closer in the dark fog!`,
+        tagalogText: 'Wala nang kasunduan sa ilalim ng lupa...',
+        text: `Founder relic burned (${count ?? 1}/3). The river rises beneath the mud — hooves tear closer!`,
         style: 'narrative',
         durationMs: 5200,
       };
@@ -420,19 +454,109 @@ export function getStoryBeatSubtitle(
       return {
         id: nextSubId('beat'),
         speaker: 'Narrator',
-        tagalogText: 'Bukang-Liwayway sa San Isidro',
-        text: 'The monsters dissolve into drifting ash as warm amber dawn splits the sky. Cross the Dawn Gate!',
+        tagalogText: 'Tapos na ang 1924. Lumaya na sila.',
+        text: 'The blood pact splits to cold ash as amber dawn breaks over the rising water. Cross the Dawn Gate!',
         style: 'narrative',
         durationMs: 7400,
       };
     case 'mimic_backfire':
       return {
         id: nextSubId('beat'),
-        speaker: 'Elena (Kaperosa)',
+        speaker: 'Elena Santos',
         tagalogText: 'Salamat sa bagong katawan...',
         text: 'Thank you for the new vessel...',
         style: 'whisper',
         durationMs: 5000,
+      };
+    case 'ernesto_warning':
+      return {
+        id: nextSubId('beat'),
+        speaker: 'Mang Ernesto (Barangay Tanod)',
+        tagalogText: 'Bumalik kayo — lubog na sa tubig ang tulay sa likod niyo!',
+        text: 'Turn back — the road behind you is already underwater!',
+        style: 'character',
+        durationMs: 6200,
+      };
+    case 'flood_sealed':
+      return {
+        id: nextSubId('beat'),
+        speaker: 'San Isidro Bridge',
+        tagalogText: 'Umapaw na ang itim na ilog sa likuran niyo.',
+        text: 'Black floodwater surges over the stalled jeepney behind you. There is no way back — only forward through the barrier gate.',
+        style: 'narrative',
+        durationMs: 5600,
+      };
+    case 'am_radio_alert':
+      return {
+        id: nextSubId('beat'),
+        speaker: '1984 AM Radio (DZSI)',
+        tagalogText: '“...abiso sa lahat ng residente ng San Isidro... umalis bago mag-alas tres...”',
+        text: '“—emergency evacuation notice for Barrio San Isidro—clear the plaza before 3:00 AM—” You click the dial dead; a shadow darts past the shutter.',
+        style: 'narrative',
+        durationMs: 6600,
+      };
+    case 'well_voice_cry':
+      return {
+        id: nextSubId('beat'),
+        speaker: 'Dry Well',
+        tagalogText: '“Tulungan niyo ako...”',
+        text: 'A muffled childlike cry echoes up from the wet stone shaft. “Help me...”',
+        style: 'whisper',
+        durationMs: 5000,
+      };
+    case 'well_capiz_reveal':
+      return {
+        id: nextSubId('beat'),
+        speaker: 'Bahay na Bato',
+        tagalogText: 'Bumukas ang mga pulang capiz sa itaas...',
+        text: 'Thunder splits the sky. Across the plaza, the second-floor red capiz windows blaze on — a broken-necked silhouette watches from the glass, then vanishes.',
+        style: 'narrative',
+        durationMs: 6400,
+      };
+    case 'zaguan_slam':
+      return {
+        id: nextSubId('beat'),
+        speaker: 'Bahay na Bato',
+        tagalogText: 'Sumara ang malaking pinto ng zaguan!',
+        text: 'The heavy carriage doors slam shut behind the squad. Only the scratched-out 1924 founding portrait waits in the dark sala.',
+        style: 'narrative',
+        durationMs: 5800,
+      };
+    case 'portrait_examined':
+      return {
+        id: nextSubId('beat'),
+        speaker: playerName || 'Survivor',
+        tagalogText: 'Cruz · Mendoza · Bautista — tatlong uka para sa Araw, Buwan, at Susi.',
+        text: 'Beneath the scratched paint: three recessed crest slots — Sun (Aurelio), Crescent (Vicente), and Crossed Key (Tomás).',
+        style: 'character',
+        durationMs: 6000,
+      };
+    case 'memory_shift_1924':
+      return {
+        id: nextSubId('beat'),
+        speaker: '1924 Memory Echo',
+        tagalogText: '“Elena! Hintayin mo ako sa hagdan!”',
+        text: 'Golden candlelight floods the sala for four breathless seconds — a faint kundiman piano drifts upstairs as Elena flees up the grand staircase.',
+        style: 'narrative',
+        durationMs: 4600,
+      };
+    case 'cellar_escape':
+      return {
+        id: nextSubId('beat'),
+        speaker: 'Basement Cellar',
+        tagalogText: 'Binasag ng hangin ang bintana ng silong — labas na!',
+        text: 'A deafening screech tears across the floorboards above! Climb through the busted cellar window into the monsoon courtyard!',
+        style: 'narrative',
+        durationMs: 5600,
+      };
+    case 'false_victory_lola':
+      return {
+        id: nextSubId('beat'),
+        speaker: 'Lola Soling',
+        tagalogText: 'Hindi pa kayo makakaalis. Alas-tres na. Tingnan niyo ang tulay.',
+        text: '“You can’t leave yet. The clock hit three. Look at the bridge.” Floodwater seals the exit behind her — hooves erupt from the bamboo!',
+        style: 'character',
+        durationMs: 7400,
       };
   }
 }
@@ -443,32 +567,32 @@ const ENTITY_WHISPERS: Record<
 > = {
   kaperosa: {
     investigate: [
-      { tagalog: 'Nasaan ka... bakit ka nakatingin?', english: 'Where are you... why are you staring?' },
-      { tagalog: 'Ibalik mo ang akin...', english: 'Give back what is mine...' },
+      { tagalog: 'Nasaan si Soling... lumaki ka na pala...', english: 'Where is my little sister Soling... how old you have grown...' },
+      { tagalog: 'Tulog na... malalim na ang tubig...', english: 'Sleep now... the water is deep beneath your floor...' },
     ],
     chase: [
-      { tagalog: 'Huwag kang pumikit—tingnan mo ako!', english: 'Do not blink—look at me!' },
-      { tagalog: 'Akin na ang iyong katawan!', english: 'Your body belongs to me now!' },
+      { tagalog: 'Huwag kang pumikit—sabihin mo ang pangalan ko!', english: 'Do not blink — speak my true name!' },
+      { tagalog: 'Akin na ang hininga mo — animnapung taon akong naghintay!', english: 'Give me your breath — I waited sixty years!' },
     ],
   },
   tikbalang: {
     investigate: [
-      { tagalog: 'Naririnig ko ang mga yapak mo sa putik...', english: 'I hear your footsteps in the mud...' },
-      { tagalog: 'Naliligaw ka na sa kawayanan...', english: 'You are already lost in the bamboo...' },
+      { tagalog: 'Tapos na ang animnapung taon ng tatlong ama...', english: 'The three fathers’ sixty years expired at midnight...' },
+      { tagalog: 'Naririnig ko ang putik sa ilalim ng sapatos mo...', english: 'I hear the mud shifting under your boots...' },
     ],
     chase: [
-      { tagalog: 'Hindi ka makalalabas bago mag-umaga!', english: 'You will not leave before dawn!' },
-      { tagalog: 'Tumakbo ka pa... mas lalo kitang maririnig!', english: 'Keep running... I hear you even clearer!' },
+      { tagalog: 'Isa sa inyo ang magbabayad bago mag-umaga!', english: 'One of you pays the 1924 debt before dawn!' },
+      { tagalog: 'Tumakbo ka pa — mas malakas ang kabog ng puso mo!', english: 'Run harder — I hear your heart knocking against your ribs!' },
     ],
   },
   manananggal: {
     investigate: [
-      { tagalog: 'Tiktik... tiktik... amoy sariwang hininga...', english: 'Tiktik... tiktik... I scent living breath...' },
-      { tagalog: 'Walang bubong ang magtatago sa iyo...', english: 'No roof will shelter you out here...' },
+      { tagalog: 'Tiktik... tiktik... amoy dugo ng mga taga-San Isidro...', english: 'Tiktik... tiktik... I scent blood from the estate...' },
+      { tagalog: 'Walang kampana ang makapagliligtas sa inyo rito...', english: 'No parish bell will hush what hunts above the eaves...' },
     ],
     chase: [
-      { tagalog: 'Mula sa ulap—huli ka!', english: 'From the fog above—you are mine!' },
-      { tagalog: 'Bumaba ka sa talahib... kung aabot ka pa!', english: 'Drop into the grass... if you still can!' },
+      { tagalog: 'Mula sa ulap — huli ka!', english: 'Down from the storm — yours!' },
+      { tagalog: 'Dapa sa talahib... kung may natitira pang hininga!', english: 'Press into the cogon grass... while you still breathe!' },
     ],
   },
 };
@@ -481,7 +605,7 @@ export function getEntityWhisperSubtitle(
   const pick = pool[Math.floor(Math.random() * pool.length)];
   const speaker =
     entity === 'kaperosa'
-      ? 'Elena (Kaperosa)'
+      ? 'Elena Santos (Kaperosa)'
       : entity === 'tikbalang'
         ? 'Tikbalang'
         : 'Manananggal';
@@ -492,7 +616,7 @@ export function getEntityWhisperSubtitle(
     tagalogText: pick.tagalog,
     text: pick.english,
     style: 'whisper',
-    durationMs: behavior === 'chase' ? 4200 : 3500,
+    durationMs: behavior === 'chase' ? 4400 : 3600,
   };
 }
 
@@ -500,29 +624,29 @@ export const NPC_DEFINITIONS: Record<NpcId, NpcDefinition> = {
   mang_ernesto: {
     id: 'mang_ernesto',
     name: 'Mang Ernesto',
-    role: 'Retired Barangay Tanod',
+    role: 'Retired Barangay Tanod (1954 Witness)',
     location: 'Barangay Outpost Doorway',
-    greetingTagalog: 'Huwag kayong magpapa-abot sa hamog...',
-    greeting: 'Keep your flashlight low. I stayed behind to keep the kerosene lamp lit for whoever still came looking.',
+    greetingTagalog: 'Huwag kang aawit... maririnig niya sa balon.',
+    greeting: 'Keep that beam off the capiz glass. I was a boy when my father held the lantern for Father Mateo back in ’54 — I stayed to warn whoever came looking.',
     avatarPreset: 6,
     questions: [
       {
         id: 'ernesto_gone',
-        question: 'Where did everyone go?',
-        tagalog: 'Lumikas sila noong Oktubre 30...',
-        response: 'Every family evacuated San Isidro after three neighbors vanished near the bamboo grove. By sunset the bridge gave out—nobody has come back up that road since.',
+        question: 'Why is the whole barrio empty?',
+        tagalog: 'Alam ng matatanda na tapos na ang 60 taon.',
+        response: 'The descendants of Cruz, Mendoza, and Bautista packed before sundown on October 30. Only those who remembered the 1924 pact realized the river was coming back to collect — everyone else thought it was just the storm.',
       },
       {
         id: 'ernesto_lola',
-        question: 'What happened to Lola Soling?',
-        tagalog: 'May dala siyang lumang oracion at sampaguita.',
-        response: 'She locked the ancestral house from the outside and carried a bundle of brass keys straight toward the giant Balete. She swore the 1924 pact was waking up again.',
+        question: 'What did Lola Soling tell you?',
+        tagalog: 'Kapatid niya pala si Elena...',
+        response: 'Elena Santos was Soling’s older sister — a midwife promised to wed in November 1924. Soling never forgave Don Aurelio. She took a bundle of brass keys and walked straight toward the Balete to finally bury her sister.',
       },
       {
         id: 'ernesto_gate',
-        question: 'How do we open the ancestral gate?',
-        tagalog: 'Kailangan ng gasolina mula sa balon at piyesa sa bodega.',
-        response: 'Take the key on my desk, lower the Dry Well bucket for the Fuel Can, and light all three chapel candles to drop the Tool Shed key. Only the gate generator opens the Bahay na Bato.',
+        question: 'How do we unlock the ancestral house?',
+        tagalog: 'Susi sa mesa, gasolina sa balon, piyesa sa bodega.',
+        response: 'Take the desk key for the Dry Well winch house to haul up the Fuel Can. Light all three chapel candles — even when the bell answers — to drop the Tool Shed key. Start the generator outside the estate gate.',
       },
     ],
   },
@@ -531,52 +655,51 @@ export const NPC_DEFINITIONS: Record<NpcId, NpcDefinition> = {
     name: 'Aling Pilar',
     role: 'Old Chapel Caretaker',
     location: 'Old Stone Chapel Pew',
-    greetingTagalog: 'Salamat at natapos ang kampana...',
-    greeting: 'The bell stopped ringing. Sit a moment out of the rain—you are pale as candle wax.',
+    greetingTagalog: 'Tahimik na ang kampana ni Padre Mateo...',
+    greeting: 'Father Mateo’s bell stopped at last. Sit out of the rain a moment — I kept this bench dry for Elena’s sister.',
     avatarPreset: 5,
     questions: [
       {
         id: 'pilar_elena',
-        question: 'Who is the woman in white?',
-        tagalog: 'Si Elena—ikinasal at inialay noong 1924.',
-        response: 'Her name was Elena. The elders offered her on her wedding night to hold back the river flood. If you meet her in the hall, look at the floor—never straight into her face.',
+        question: 'Who really drowned in 1924?',
+        tagalog: 'Hindi aksidente ang nangyari kay Elena Santos.',
+        response: 'It was never a flood accident. Don Aurelio Cruz, Alcalde Vicente Mendoza, and Captain Tomás Bautista forced Elena Santos beneath the Balete roots to spare their own estates. When she glides close, drop your eyes to the floorboards — staring drags you back to the mud.',
       },
       {
         id: 'pilar_fake',
-        question: 'What is the fake amulet?',
-        tagalog: 'Huwag mong susunugin ang Matang Basag!',
-        response: 'Four medallions sit inside the house, but the Cracked Eye is carved from black Balete bark. Burn it in the brazier and you give her a living body to walk out in.',
+        question: 'Why is there a fourth amulet?',
+        tagalog: 'Inukit ni Padre Mateo ang Matang Basag noong 1954!',
+        response: 'Father Mateo feared the barrio would drown if the truth got out, so in 1954 he carved the Cracked Eye from black Balete bark to silence anyone trying the ritual. Leave that cursed wood out of the brazier, or Elena takes your breath instead.',
       },
       {
         id: 'pilar_stay',
-        question: 'Why did you stay behind?',
-        tagalog: 'May iniwan akong puting sampaguita sa bangko.',
-        response: 'I left Sampaguita Offering #1 on the back chapel pew. Gather the other two from the kitchen sill and master bedroom window—if you lay all three at her grave, she may rest without fire.',
+        question: 'Is there any way to save San Isidro AND free Elena?',
+        tagalog: 'Ang tatlong puting sampaguita at ang tunay niyang pangalan.',
+        response: 'Maybe not the stone walls — the pact was rotten from the first hour. But I kept Sampaguita Offering #1 on the back pew. Find the other two in the Kitchen and Master Bedroom, lay them on her grave under the Balete, and speak her full name: Elena Santos.',
       },
     ],
   },
   lola_soling: {
     id: 'lola_soling',
     name: 'Lola Soling Cruz',
-    role: 'San Isidro Elder',
+    role: 'Elena’s Younger Sister · San Isidro Elder',
     location: 'Giant Balete Clearing Steps',
-    greetingTagalog: 'Nakarating din kayo, apo...',
-    greeting: 'You made it through the bamboo. Stay close to the stone steps—heavy hooves circle just past the lanterns.',
+    greetingTagalog: 'Nakarating ka rin, apo... hindi ko na siya maiiwan.',
+    greeting: 'You made it through the red ribbons. Listen — the water under our boots is already moving. Sixty years ago my older sister held my hand right before they called her to these roots.',
     avatarPreset: 1,
     questions: [
       {
         id: 'soling_end',
-        question: 'How do we end this cleanly?',
-        tagalog: 'Sunugin lamang ang tatlong tunay na tanso.',
-        response: 'Feed the three Blessed Incense Sticks and the three true brass amulets into the Cleansing Brazier. Leave the black Cracked Eye bark out of the flame, then run through the Dawn Gate.',
+        question: 'Who pays the price if we burn the pact?',
+        tagalog: 'Lulubog ang lupa, pero makapagpapahinga na ang mga patay.',
+        response: 'Feed the three founding patriarchs’ brass relics and Blessed Incense into the brazier — never Father Mateo’s Cracked Eye. San Isidro will sink beneath the river tonight, washing away their guilt, and the dead will finally sleep.',
       },
       {
         id: 'soling_free',
-        question: 'Is there a way to free Elena without burning the pact?',
-        tagalog: 'Ang tatlong puting sampaguita sa kanyang puntod...',
-        response: 'Yes. Bring all three white Sampaguita garlands to Elena’s grave marker under the aerial roots. Forgiveness quiets the storm faster than iron or fire.',
+        question: 'Can forgiveness break it instead?',
+        tagalog: 'Sabihin mo lang: "Elena Santos — wala nang dapat magbayad."',
+        response: 'Bring all three white Sampaguita garlands to her sunken grave marker beneath the roots. Speak her real name without fear. She never hated us — she just wanted her little sister to finish her funeral.',
       },
     ],
   },
 };
-

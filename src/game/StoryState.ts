@@ -17,9 +17,9 @@ export const ENDINGS_CATALOG: EndingDefinition[] = [
     number: 1,
     title: 'Dawn Over San Isidro',
     tagalogSubtitle: 'Bukang-Liwayway sa San Isidro',
-    summary: 'True Ending — Lit the brazier with 3 Blessed Incense Sticks and 3 true amulets while leaving the Cracked Eye behind.',
+    summary: 'Burned the three founding patriarchs’ relics and blessed incense while refusing the forged Cracked Eye, letting San Isidro sink so the dead may rest.',
     epilogue:
-      'As the three genuine brass anting-anting and blessed incense flare inside the stone brazier, the cursed bark crumbles into cold ash. Above the gnarled Balete canopy, the monsters dissolve and warm amber dawn splits the rain clouds over Barrio San Isidro. Along the ridge stands Lola Soling’s lantern, steady at last.',
+      'As the three genuine brass anting-anting and blessed incense flare inside the stone brazier, the 1924 blood pact snaps like wet cord. Beneath the gnarled Balete roots, the river rises quietly over the old stone walls of San Isidro—washing away Don Aurelio’s estate, Mendoza’s seal, and Captain Bautista’s ledger. The dead no longer owe the soil a name. Above the floodwater, amber dawn breaks clean over the ridge.',
     hint: 'Consecrate the 3 true brass amulets and 3 Blessed Incense Sticks at the Balete Brazier (do NOT burn the Cracked Eye), then cross the Dawn Gate.',
     tone: 'dawn',
   },
@@ -28,9 +28,9 @@ export const ENDINGS_CATALOG: EndingDefinition[] = [
     number: 2,
     title: 'The Sacrifice',
     tagalogSubtitle: 'Ang Naiwan sa Tarangkahan',
-    summary: 'Pulled the Iron Highway Gate Lever to lock yourself inside with the Tikbalang so the rest escaped.',
+    summary: 'Paid the expired 1924 pact yourself—sealing the iron gate from inside so the others could outrun the Tikbalang.',
     epilogue:
-      'You wrench the rusted Iron Gate Lever downward as cloven hooves thunder through the red-ribboned mist. Wrought-iron bars slam shut from the inside, sealing the beast in with you so your friends cross onto the highway. Your flashlight settles upright in the mud, shining behind them until dawn.',
+      'Sixty years to the hour, the Matanda sa Punso demanded a living debt. You wrench the rusted Iron Gate Lever downward as cloven hooves tear through the red-ribboned mud. The wrought-iron bars slam shut behind your shoulders, binding the beast to your side of the grove while your friends stumble onto the provincial highway. In the rain, your flashlight rests upright until the sky turns silver.',
     hint: 'In Chapter 8 at the Balete Clearing, pull the Iron Gate Lever to lock the clearing from the inside.',
     tone: 'tragic',
   },
@@ -39,9 +39,9 @@ export const ENDINGS_CATALOG: EndingDefinition[] = [
     number: 3,
     title: "The Mimic's Vessel",
     tagalogSubtitle: 'Salamat sa Bagong Katawan',
-    summary: 'Bad Ending — Burned the counterfeit Cracked Eye bark inside the brazier, surrendering your vessel to Elena.',
+    summary: 'Bad Ending — Burned Father Mateo’s forged Cracked Eye bark inside the brazier, handing Elena the living vessel she was promised in 1954.',
     epilogue:
-      'Crimson fire explodes across the Balete roots the instant the forged Cracked Eye touches the embers. Lola Soling’s warning echoes too late: carved from black Balete bark, it was never meant to cleanse. Red darkness closes over your sight as Elena whispers: "Salamat sa bagong katawan."',
+      'Black embers erupt the instant the Cracked Eye splits inside the brazier. Father Mateo’s trembling 1954 confession comes roaring back too late: carved from drowned Balete bark to hush the truth, it was never a ward—it was a latch. Cold river water pours up your throat as the storm stops breathing and Elena whispers inside your ribs: "Salamat sa bagong katawan."',
     hint: 'Take the fake Cracked Eye from the locked balcony case and include it inside the Balete Cleansing Brazier.',
     tone: 'cursed',
   },
@@ -50,9 +50,9 @@ export const ENDINGS_CATALOG: EndingDefinition[] = [
     number: 4,
     title: 'Abandoned',
     tagalogSubtitle: 'Iniwan sa Dilim',
-    summary: 'Fled down the Side Road Exit without lighting the brazier or rescuing Lola Soling.',
+    summary: 'Fled down the provincial road while the 1924 pact collapsed behind you, leaving Lola Soling alone beneath the Balete.',
     epilogue:
-      'You slip past the rusted chains of the Side Road Exit and flee down the provincial highway without looking back at San Isidro. You survive the night—yet the telegram stays cold in your coat pocket, and the second-floor red capiz window burns in your memory long after dawn.',
+      'You slip past the rusted chains of the Side Road Exit and never turn back toward San Isidro. You live to see the sun dry the mud off your boots—yet every November 2, you wake smelling wet linen and hearing the muffled hum of a lullaby through your hallway floorboards. Somewhere behind you, the second-floor red capiz window is still lit.',
     hint: 'Turn back to the Side Road Exit along the south road and flee without lighting the Balete brazier.',
     tone: 'hollow',
   },
@@ -61,9 +61,9 @@ export const ENDINGS_CATALOG: EndingDefinition[] = [
     number: 5,
     title: 'Lost in the Fog',
     tagalogSubtitle: 'Nilamon ng Hamog',
-    summary: 'All players lost sanity or fell inside the fog before reaching the cleansing clearing.',
+    summary: 'The 60-year debt collected everyone before the brazier could burn or Elena’s name could be spoken.',
     epilogue:
-      'Your flashlight beam narrows to a dying orange filament and goes dark. The wet bamboo stalks lean inward until every red ribbon loops back to the same muddy bend. Three paces behind your shoulder, heavy hooves pause—and a pale face tilts silently in the rain.',
+      'Your flashlight beam narrows to a dying orange filament and goes dark. The wet bamboo stalks lean inward until every red ribbon loops back to the same drowned bend. Three paces behind your shoulder, heavy hooves pause—and Elena Santos tilts her broken neck toward the rain, whispering your name the way they once called hers.',
     hint: 'Lose all sanity, let the fog timer expire, or fall to Elena, the Manananggal, or the Tikbalang.',
     tone: 'consumed',
   },
@@ -72,9 +72,9 @@ export const ENDINGS_CATALOG: EndingDefinition[] = [
     number: 6,
     title: 'The Sampaguita Crossing',
     tagalogSubtitle: 'Lihim na Pamamaalam (Secret Ending)',
-    summary: 'Secret Folklore Ending — Offered all 3 hidden white Sampaguita garlands at Elena’s Grave Marker under the roots.',
+    summary: 'Secret Ending — Gathered the 3 hidden white Sampaguita garlands and spoke Elena Santos’s real name to break the curse with forgiveness.',
     epilogue:
-      'Fresh white sampaguita blossoms scent the rain beneath the Balete roots. Elena lowers her crooked hands beside her grave marker as her 1924 wedding veil melts into silver mist. The storm quiets and heavy hooves fade away—letting her cross peacefully as amber dawn rises over San Isidro.',
+      'You kneel beside the sunken grave marker and lay three white sampaguita garlands across the mud. Softly, over the rain, you speak her true name: "Elena Santos—wala nang dapat magbayad." For the first time since November 2, 1924, she straightens her head. Her torn wedding veil lifts into silver mist, Lola Soling drops to her knees weeping in relief, and the Tikbalang lowers its skull beneath the quiet canopy as dawn rises over San Isidro.',
     hint: 'Find all 3 hidden Sampaguita garlands (Chapel back pew, Kitchen windowsill, Master Bedroom window) and offer them at Elena’s Grave Marker.',
     tone: 'peaceful',
   },
@@ -101,6 +101,7 @@ export function createInitialProgress(totalPlayers: number): WorldProgressState 
     chapelCandlesLit: [],
     chapelKeyFound: false,
     chapelBellTriggered: false,
+    chapelBellActive: false,
     chapelBellCompleted: false,
     chapelBellTimer: 0,
     wellBucketLowered: false,
@@ -135,6 +136,20 @@ export function createInitialProgress(totalPlayers: number): WorldProgressState 
     ritualStepsDone: 0,
     ritualPoisoned: false,
     dawnBreaking: false,
+
+    act1WarningHeard: false,
+    floodSealedBehind: false,
+    radioSilenced: false,
+    witnessWatchDone: false,
+    witnessChapelDone: false,
+    witnessWellDone: false,
+    wellCapizFlashDone: false,
+    houseLockedIn: false,
+    portraitExamined: false,
+    crestsPlaced: 0,
+    cellarWindowEscaped: false,
+    falseVictoryTriggered: false,
+    exitFlooded: false,
 
     requiredParts,
     extraPartsFound: [],
@@ -225,10 +240,10 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
   switch (progress.stage) {
     case 'ch1_bridge':
       return {
-        stageLabel: 'Chapter 1 — Bridge & Waiting Shed',
+        stageLabel: 'Act I — The Wrong Arrival',
         primary: progress.boltCuttersFound
           ? 'Cut the chained Barrio Archway Gate'
-          : 'Retrieve Bolt Cutters from the Sari-Sari Store',
+          : 'Silence the AM radio & retrieve Bolt Cutters from Sari-Sari Store',
         subtasks: [
           { label: 'Lola’s brass watch on the Waiting Shed bench', done: progress.watchFound },
           { label: 'Pry Mang Kiko’s shuttered Sari-Sari Store', done: progress.sariShutterOpen },
@@ -242,9 +257,9 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
       const partsDone = progress.extraPartsFound.length >= progress.requiredParts;
       const dualGen = progress.totalPlayers >= 2;
       return {
-        stageLabel: 'Chapter 2 — Dead Plaza & Three Trials',
-        primary: progress.chapelHoldoutActive
-          ? `Survive the Chapel Bell holdout (${Math.ceil(progress.chapelHoldoutRemaining)}s)`
+        stageLabel: 'Act II — The Three Witnesses',
+        primary: progress.chapelBellActive && !progress.chapelBellCompleted
+          ? `Survive the Chapel Bell holdout (${Math.ceil(progress.chapelBellTimer)}s)`
           : progress.fuelCanFound && progress.crankFuseFound && partsDone
             ? dualGen
               ? 'One holds Fuel Valve + one pulls Crank simultaneously!'
@@ -255,11 +270,11 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
           {
             label: progress.chapelBellCompleted
               ? 'Chapel Bell survived → Chapel Key'
-              : progress.chapelHoldoutActive
-                ? `Chapel Bell ringing (${Math.ceil(progress.chapelHoldoutRemaining)}s left)`
+              : progress.chapelBellActive
+                ? `Chapel Bell ringing (${Math.ceil(progress.chapelBellTimer)}s left)`
                 : `Old Chapel candles (${progress.chapelCandlesLit.length}/3) → Chapel Key`,
             done: progress.chapelBellCompleted && progress.chapelKeyFound,
-            warning: progress.chapelHoldoutActive && !progress.chapelBellCompleted,
+            warning: progress.chapelBellActive && !progress.chapelBellCompleted,
           },
           ...(progress.chapelBellCompleted
             ? [{ label: 'Chapel Bell survived', done: true }]
@@ -286,12 +301,14 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch3_ground':
       return {
-        stageLabel: 'Chapter 3 — Bahay na Bato Ground Floor',
-        primary: !progress.stairSealsUnlocked && progress.totalPlayers >= 2
-          ? `Activate ${progress.requiredSeals} brass floor seals together (Dining, Sala, Upper)`
-          : progress.brassCrestFound
-            ? 'Unlock the Grand Staircase Gate'
-            : 'Search Dining/Kitchen & Pantry for Amulet #1 and Brass Crest',
+        stageLabel: 'Act III — The 1924 Memory Shift',
+        primary: !progress.portraitExamined
+          ? 'Examine the scratched-out 1924 Founding Portrait in the Sala'
+          : !progress.stairSealsUnlocked && progress.totalPlayers >= 2
+            ? `Activate ${progress.requiredSeals} brass floor seals together (Dining, Sala, Upper)`
+            : progress.brassCrestFound
+              ? 'Unlock the Grand Staircase Gate'
+              : 'Search Dining/Kitchen & Pantry for Amulet #1 and Brass Crest',
         subtasks: [
           { label: 'Amulet #1 (Sun) inside cold rice pot', done: progress.amuletsCollected.includes('amulet_sun') },
           { label: "Brass Crest (Servant's Pantry)", done: progress.brassCrestFound },
@@ -310,7 +327,7 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch4_upper':
       return {
-        stageLabel: 'Chapter 4 — Second Floor & Forged Amulet',
+        stageLabel: 'Act III — The 1924 Memory Shift (Upper Floor)',
         primary:
           progress.amuletsCollected.length >= 3
             ? 'Return downstairs to Basement Trapdoor (1-9-2-4)'
@@ -327,7 +344,7 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch5_basement':
       return {
-        stageLabel: 'Chapter 5 — Basement Oracion Altar',
+        stageLabel: 'Act III — Basement Betrayal (1-9-2-4)',
         primary: !progress.trapdoorUnlocked
           ? 'Dial 1-9-2-4 on the Basement Trapdoor'
           : !progress.basementGrateCranked
@@ -346,7 +363,7 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch6_courtyard':
       return {
-        stageLabel: 'Chapter 6 — Courtyard & Manananggal Hunt',
+        stageLabel: 'Act IV — Monsoon Courtyard Escape',
         primary: `Flip both Back Gate switches (${progress.backGateSwitches.length}/2) — hide in cogon grass!`,
         subtasks: [
           { label: 'West Gate Switch', done: progress.backGateSwitches.includes('sw_left') },
@@ -358,7 +375,7 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch7_maze':
       return {
-        stageLabel: 'Chapter 7 — Bamboo Maze & Tikbalang',
+        stageLabel: 'Act IV — The False Victory (Bamboo Maze)',
         primary: `Follow red ribbons quietly — collect Blessed Incense (${progress.incenseCollected.length}/${progress.requiredIncense})`,
         subtasks: [
           {
@@ -372,7 +389,7 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch8_balete':
       return {
-        stageLabel: 'Chapter 8 — The Giant Balete Clearing',
+        stageLabel: 'Act V — The Sixty-Year Hour',
         primary:
           progress.ritualStepsDone >= 3
             ? 'Cross the Dawn Gate to escape!'
@@ -424,6 +441,7 @@ export function applyWorldAction(
     case 'collect_watch':
       if (!next.watchFound) {
         next.watchFound = true;
+        next.witnessWatchDone = true;
         dialogue = getStoryBeatSubtitle('watch_found', action.playerName);
       }
       break;
@@ -445,6 +463,7 @@ export function applyWorldAction(
     case 'cut_archway':
       if (!next.archwayCut && next.boltCuttersFound) {
         next.archwayCut = true;
+        next.act = 2;
         next.chapter = 2;
         next.stage = 'ch2_plaza';
         dialogue = getChapterIntroSubtitle(2);
@@ -468,16 +487,17 @@ export function applyWorldAction(
     case 'light_chapel_candle':
       if (next.matchboxFound && !next.chapelCandlesLit.includes(action.candleId)) {
         next.chapelCandlesLit.push(action.candleId);
-        if (next.chapelCandlesLit.length >= 3 && !next.chapelBellTriggered && !next.chapelBellCompleted) {
+        if (next.chapelCandlesLit.length >= 3 && !next.chapelBellTriggered && !next.chapelBellCompleted && !next.chapelBellActive) {
           next.chapelBellTriggered = true;
+          next.chapelBellActive = true;
           next.chapelHoldoutActive = true;
           next.chapelBellTimer = 14;
           next.chapelHoldoutRemaining = 14;
           dialogue = {
             id: `chapel-holdout-${Date.now()}`,
             speaker: 'Old Chapel Bell',
-            tagalogText: 'Huwag kayong aalis! Malapit na siyang lumabas!',
-            text: 'The chapel bell tolls relentlessly — survive for 14 seconds until the key drops!',
+            tagalogText: 'Huwag kayong aalis! Binubuksan ng kampana ang 1954 na lihim!',
+            text: 'The iron bell tolls overhead — hold your ground for 14 seconds until the key drops!',
             style: 'narrative',
             durationMs: 4800,
           };
@@ -490,6 +510,8 @@ export function applyWorldAction(
     case 'complete_chapel_holdout':
       if (!next.chapelBellCompleted) {
         next.chapelBellCompleted = true;
+        next.witnessChapelDone = true;
+        next.chapelBellActive = false;
         next.chapelBellTimer = 0;
         next.chapelHoldoutActive = false;
         next.chapelHoldoutRemaining = 0;
@@ -502,7 +524,9 @@ export function applyWorldAction(
       if (!next.wellCompleted) {
         next.wellBucketLowered = true;
         next.wellCompleted = true;
-        dialogue = getStoryBeatSubtitle('well_lowered', action.playerName);
+        next.witnessWellDone = true;
+        next.wellCapizFlashDone = true;
+        dialogue = getStoryBeatSubtitle('well_capiz_reveal', action.playerName);
       }
       break;
 
@@ -577,7 +601,7 @@ export function applyWorldAction(
       ) {
         next.generatorRestored = true;
         next.houseDoorUnlocked = true;
-        next.act = 2;
+        next.act = 3;
         next.chapter = 3;
         next.stage = 'ch3_ground';
         dialogue = getChapterIntroSubtitle(3);
@@ -657,7 +681,9 @@ export function applyWorldAction(
         }
       } else if (!next.amuletsCollected.includes(action.amuletId)) {
         next.amuletsCollected.push(action.amuletId);
-        dialogue = getStoryBeatSubtitle('amulet_whisper', action.playerName, next.amuletsCollected.length);
+        // Track crest placement escalating Elena's Act III AI (DORMANT -> STALK -> HUNT -> CHASE)
+        next.crestsPlaced = Math.min(3, next.amuletsCollected.length);
+        dialogue = getStoryBeatSubtitle('memory_shift_1924', action.playerName, next.crestsPlaced);
         if (next.amuletsCollected.length >= 3 && next.chapter < 5) {
           next.chapter = 5;
           next.stage = 'ch5_basement';
@@ -683,7 +709,8 @@ export function applyWorldAction(
         next.scrollCollected = true;
         next.houseBlackout = true;
         next.backDoorUnlocked = true;
-        next.act = 3;
+        next.cellarWindowEscaped = true;
+        next.act = 4;
         next.chapter = 6;
         next.stage = 'ch6_courtyard';
         if (!next.diariesRead.includes('note_ritual_scroll')) {
@@ -694,7 +721,7 @@ export function applyWorldAction(
       break;
 
     case 'flip_back_gate_switch':
-      if (next.act === 3 && !next.backGateSwitches.includes(action.switchId)) {
+      if (next.act >= 4 && !next.backGateSwitches.includes(action.switchId)) {
         next.backGateSwitches.push(action.switchId);
         if (next.backGateSwitches.length >= 2) {
           next.courtyardCleared = true;
@@ -708,7 +735,7 @@ export function applyWorldAction(
       break;
 
     case 'enter_maze':
-      if (next.act === 3 && !next.courtyardCleared) {
+      if (next.act >= 4 && !next.courtyardCleared) {
         next.courtyardCleared = true;
         next.chapter = 7;
         next.stage = 'ch7_maze';
@@ -724,9 +751,10 @@ export function applyWorldAction(
       break;
 
     case 'enter_balete':
-      if (next.act === 3 && !next.baleteEntered) {
+      if (next.act >= 4 && !next.baleteEntered) {
         next.baleteEntered = true;
         next.courtyardCleared = true;
+        next.act = 5;
         next.chapter = 8;
         next.stage = 'ch8_balete';
         dialogue = getChapterIntroSubtitle(8);
@@ -758,7 +786,7 @@ export function applyWorldAction(
       break;
 
     case 'advance_ritual':
-      if (next.act === 3 && next.ritualStepsDone < 3) {
+      if (next.act >= 5 && next.ritualStepsDone < 3) {
         if (action.useFake) {
           next.ritualPoisoned = true;
           next.ritualStepsDone = 3;
@@ -780,21 +808,21 @@ export function applyWorldAction(
       break;
 
     case 'offer_sampaguita_grave':
-      if (next.act === 3 && next.sampaguitaCollected.length >= 3) {
+      if (next.act >= 5 && next.sampaguitaCollected.length >= 3) {
         next.dawnBreaking = true;
         next.endingTriggered = 'secret_sampaguita';
       }
       break;
 
     case 'pull_sacrifice_lever':
-      if (next.act === 3) {
+      if (next.act >= 5) {
         next.sacrificePlayerName = action.playerName;
         next.endingTriggered = 'the_sacrifice';
       }
       break;
 
     case 'escape_dawn':
-      if (next.act === 3 && next.ritualStepsDone >= 3 && !next.ritualPoisoned) {
+      if (next.act >= 5 && next.ritualStepsDone >= 3 && !next.ritualPoisoned) {
         next.endingTriggered = 'ritual_complete';
       }
       break;
@@ -802,6 +830,61 @@ export function applyWorldAction(
     case 'escape_backroad':
       if (next.watchFound || next.generatorRestored) {
         next.endingTriggered = 'abandoned';
+      }
+      break;
+
+    case 'seal_bridge_flood':
+      if (!next.floodSealedBehind) {
+        next.floodSealedBehind = true;
+        next.act1WarningHeard = true;
+        dialogue = getStoryBeatSubtitle('flood_sealed', action.playerName);
+      }
+      break;
+
+    case 'silence_am_radio':
+      if (!next.radioSilenced) {
+        next.radioSilenced = true;
+        dialogue = getStoryBeatSubtitle('am_radio_alert', action.playerName);
+      }
+      break;
+
+    case 'lock_house_zaguan':
+      if (!next.houseLockedIn && next.houseDoorUnlocked) {
+        next.houseLockedIn = true;
+        next.act = 3;
+        dialogue = getStoryBeatSubtitle('zaguan_slam', action.playerName);
+      }
+      break;
+
+    case 'examine_portrait':
+      if (!next.portraitExamined) {
+        next.portraitExamined = true;
+        dialogue = getStoryBeatSubtitle('portrait_examined', action.playerName);
+      }
+      break;
+
+    case 'slot_portrait_crest':
+      if (next.crestsPlaced < 3) {
+        next.crestsPlaced = Math.min(3, Math.max(next.crestsPlaced + 1, action.crestIndex + 1));
+        dialogue = getStoryBeatSubtitle('memory_shift_1924', action.playerName, next.crestsPlaced);
+      }
+      break;
+
+    case 'escape_cellar_window':
+      if (!next.cellarWindowEscaped && next.houseBlackout) {
+        next.cellarWindowEscaped = true;
+        next.act = 4;
+        next.chapter = 6;
+        next.stage = 'ch6_courtyard';
+        dialogue = getStoryBeatSubtitle('cellar_escape', action.playerName);
+      }
+      break;
+
+    case 'trigger_false_victory':
+      if (!next.falseVictoryTriggered && next.act >= 4) {
+        next.falseVictoryTriggered = true;
+        next.exitFlooded = true;
+        dialogue = getStoryBeatSubtitle('false_victory_lola', action.playerName);
       }
       break;
   }

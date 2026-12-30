@@ -102,32 +102,39 @@ export function DialogueUI({
         </div>
       )}
 
+      {/* Cinematic Fading Top-Screen Act Title Card (Host -> All Clients synced) */}
+      {activeSubtitle && activeSubtitle.style === 'act_banner' && !modalBlocking && (
+        <div
+          key={`act-${activeSubtitle.id}`}
+          className="fixed top-14 md:top-16 inset-x-0 z-20 flex justify-center px-4 pointer-events-none"
+        >
+          <div className="max-w-xl w-full px-6 py-3.5 text-center bg-[#090707]/82 border-y border-[#8b1e1e]/80 animate-[subtitleFadeIn_0.55s_ease-out]">
+            <p className="font-display text-base md:text-xl tracking-[0.22em] text-[#f5efe4] uppercase">
+              {activeSubtitle.actSubtitle || activeSubtitle.speaker}
+            </p>
+            {activeSubtitle.tagalogText && (
+              <p className="text-[11px] italic tracking-[0.12em] text-[#d97706] mt-0.5">
+                {activeSubtitle.tagalogText}
+              </p>
+            )}
+            <p className="text-[11px] md:text-xs text-[#d6cec2] mt-1.5 leading-relaxed">
+              {activeSubtitle.text}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Sleek Translucent Bottom Subtitle Bar (never blocks center view) */}
-      {activeSubtitle && !modalBlocking && (
+      {activeSubtitle && activeSubtitle.style !== 'act_banner' && !modalBlocking && (
         <div className="fixed bottom-5 md:bottom-6 inset-x-0 z-20 flex justify-center px-4 pointer-events-none">
           <div
             key={activeSubtitle.id}
             className={`max-w-2xl w-full px-5 py-3 text-center animate-[subtitleFadeIn_0.4s_ease-out] ${
-              activeSubtitle.style === 'act_banner'
-                ? 'bg-[#080707]/88 border-y border-[#7f1d1d]'
-                : activeSubtitle.style === 'whisper'
-                  ? 'bg-[#0c0707]/86 border border-[#521a1a]'
-                  : 'bg-[#09090a]/84 border border-[#26211d]'
+              activeSubtitle.style === 'whisper'
+                ? 'bg-[#0c0707]/86 border border-[#521a1a]'
+                : 'bg-[#09090a]/84 border border-[#26211d]'
             }`}
           >
-            {activeSubtitle.actSubtitle && (
-              <div className="mb-1.5 pb-1.5 border-b border-[#291b18] flex flex-wrap items-baseline justify-center gap-x-3">
-                <span className="font-display text-sm md:text-base tracking-[0.16em] text-[#f5f0e6]">
-                  {activeSubtitle.actSubtitle}
-                </span>
-                {activeSubtitle.tagalogText && (
-                  <span className="text-[11px] italic text-[#d97706]">
-                    {activeSubtitle.tagalogText}
-                  </span>
-                )}
-              </div>
-            )}
-
             <p
               className={`text-[10px] tracking-[0.18em] font-medium mb-0.5 ${
                 activeSubtitle.style === 'whisper'
@@ -144,7 +151,7 @@ export function DialogueUI({
               {activeSubtitle.text}
             </p>
 
-            {!activeSubtitle.actSubtitle && activeSubtitle.tagalogText && (
+            {activeSubtitle.tagalogText && (
               <p className="text-[11px] italic text-[#c49a9a] mt-0.5">
                 {activeSubtitle.tagalogText}
               </p>

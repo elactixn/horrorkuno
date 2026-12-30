@@ -1,6 +1,6 @@
 export type GamePhase = 'title' | 'lobby' | 'playing' | 'ending';
 
-export type StoryAct = 1 | 2 | 3;
+export type StoryAct = 1 | 2 | 3 | 4 | 5;
 
 export type StoryChapter = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
@@ -63,6 +63,7 @@ export interface RemotePlayerState {
   radioActive?: boolean;
   gaseraOn?: boolean;
   batteryLevel?: number;
+  isSpeaking?: boolean;
   lastUpdated: number;
 }
 
@@ -110,6 +111,7 @@ export interface StorySubtitleEvent {
   style: 'narrative' | 'character' | 'whisper' | 'act_banner';
   durationMs: number;
   actSubtitle?: string;
+  actNumber?: StoryAct;
 }
 
 export interface EntitySyncState {
@@ -140,6 +142,7 @@ export interface WorldProgressState {
   chapelCandlesLit: string[]; // 'c1','c2','c3'
   chapelKeyFound: boolean;
   chapelBellTriggered: boolean;
+  chapelBellActive: boolean;
   chapelBellCompleted: boolean;
   chapelBellTimer: number;
   wellBucketLowered: boolean;
@@ -180,6 +183,21 @@ export interface WorldProgressState {
   ritualStepsDone: number; // 0..3
   ritualPoisoned: boolean;
   dawnBreaking: boolean;
+
+  // 5-Act Cinematic Horror Flow flags
+  act1WarningHeard: boolean;
+  floodSealedBehind: boolean;
+  radioSilenced: boolean;
+  witnessWatchDone: boolean;
+  witnessChapelDone: boolean;
+  witnessWellDone: boolean;
+  wellCapizFlashDone: boolean;
+  houseLockedIn: boolean;
+  portraitExamined: boolean;
+  crestsPlaced: number; // 0..3 true crests slotted into Founding Portrait
+  cellarWindowEscaped: boolean;
+  falseVictoryTriggered: boolean;
+  exitFlooded: boolean;
 
   // Anti-speedrun co-op scaling (5–8 players)
   requiredParts: number; // Extra generator fuses/parts (0 for 1-3p, 2 for 4-5p, 4 for 6-8p)
@@ -254,12 +272,15 @@ export interface HudSnapshot {
   radioActive?: boolean;
   radioBattery?: number; // 0..100
   voiceEnabled?: boolean;
+  isSpeaking?: boolean;
   isSpirit?: boolean;
   spiritCooldown?: number; // 0..20s
   downedTimeLeft?: number; // 0..45s
   isPossessed?: boolean;
   weatherIntensity?: number; // 0..1
   creakAlert?: boolean;
+  chaseIntensity?: number; // 0..1 visceral chase chromatic/grain/vignette overlay
+  breathIntensity?: number; // 0..1 stamina/terror breathing pulse
   screenMarkers: ScreenMarker[];
 }
 
@@ -280,6 +301,7 @@ export interface ScreenMarker {
   distance: number;
   kind: 'teammate' | 'ping';
   color?: string;
+  isSpeaking?: boolean;
 }
 
 export interface LobbyConfig {
@@ -374,4 +396,11 @@ export type WorldActionPayload =
   | { kind: 'offer_sampaguita_grave'; playerName: string }
   | { kind: 'pull_sacrifice_lever'; playerName: string }
   | { kind: 'escape_dawn'; playerName: string }
-  | { kind: 'escape_backroad'; playerName: string };
+  | { kind: 'escape_backroad'; playerName: string }
+  | { kind: 'seal_bridge_flood'; playerName: string }
+  | { kind: 'silence_am_radio'; playerName: string }
+  | { kind: 'lock_house_zaguan'; playerName: string }
+  | { kind: 'examine_portrait'; playerName: string }
+  | { kind: 'slot_portrait_crest'; crestIndex: number; playerName: string }
+  | { kind: 'escape_cellar_window'; playerName: string }
+  | { kind: 'trigger_false_victory'; playerName: string };

@@ -35,6 +35,7 @@ interface HUDProps {
   maxPlayers?: number;
   paused: boolean;
   muted: boolean;
+  voiceMuted?: boolean;
   volume: number;
   sensitivity: number;
   onResume: () => void;
@@ -50,10 +51,12 @@ interface HUDProps {
   onCloseNpcModal: () => void;
   onAskNpcQuestion: (npcId: NpcId, questionId: string, questionText: string, responseText: string) => void;
   onToggleMute: () => void;
+  onToggleVoiceMuted?: () => void;
   onVolumeChange: (v: number) => void;
   onSensitivityChange: (s: number) => void;
   onLeaveGame: () => void;
   voiceEnabled?: boolean;
+  voiceToast?: string | null;
   onToggleVoice?: () => void;
   onDialClick?: () => void;
 }
@@ -76,6 +79,7 @@ export function HUD({
   maxPlayers = 1,
   paused,
   muted,
+  voiceMuted = false,
   volume,
   sensitivity,
   onResume,
@@ -91,10 +95,12 @@ export function HUD({
   onCloseNpcModal,
   onAskNpcQuestion,
   onToggleMute,
+  onToggleVoiceMuted,
   onVolumeChange,
   onSensitivityChange,
   onLeaveGame,
   voiceEnabled = false,
+  voiceToast = null,
   onToggleVoice,
   onDialClick,
 }: HUDProps) {
@@ -103,15 +109,19 @@ export function HUD({
 
   const sanityLoss = Math.max(0, (100 - hud.sanity) / 100);
   const lowSanityFactor = hud.sanity < 40 ? Math.min(1, (40 - hud.sanity) / 40) : 0;
+  const chaseFactor = Math.max(0, Math.min(1, hud.chaseIntensity ?? 0));
+  const breathFactor = Math.max(0, Math.min(1, hud.breathIntensity ?? 0));
+  const terrorFactor = Math.max(lowSanityFactor, chaseFactor);
+  const vignetteInnerStop = Math.round(42 - lowSanityFactor * 16 - chaseFactor * 10);
   const vignetteStrength = Math.min(
-    0.92,
-    0.35 + sanityLoss * 0.45 + hud.dangerLevel * 0.32 + lowSanityFactor * 0.1
+    0.96,
+    0.35 + sanityLoss * 0.45 + hud.dangerLevel * 0.3 + lowSanityFactor * 0.14 + chaseFactor * 0.18
   );
   const redEdgeOpacity = Math.min(
-    0.64,
-    hud.dangerLevel * 0.45 + hud.gazeTerror * 0.55 + lowSanityFactor * 0.16
+    0.72,
+    hud.dangerLevel * 0.45 + hud.gazeTerror * 0.55 + lowSanityFactor * 0.18 + chaseFactor * 0.24
   );
-  const grainOpacity = Math.min(0.62, 0.32 + lowSanityFactor * 0.24);
+  const grainOpacity = Math.min(0.76, 0.3 + lowSanityFactor * 0.24 + chaseFactor * 0.24 + breathFactor * 0.08);
   const modalOpen = Boolean(
     hud.activeDiary || hud.activeNpcId || hud.studyLockOpen || hud.trapdoorLockOpen || hud.brazierChoiceOpen
   );
@@ -134,35 +144,45 @@ export function HUD({
         <div className="fixed inset-0 z-20 pointer-events-none border-4 border-[#dc2626]/70 animate-pulse" />
       )}
 
-      {/* Atmospheric Film Grain (slightly intensifies below 40% sanity) */}
+      {/* Atmospheric Film Grain (spikes during chases & low sanity) */}
       <div
-        className="fixed inset-0 horror-grain pointer-events-none transition-opacity duration-300"
+        className="fixed inset-0 horror-grain pointer-events-none transition-opacity duration-150"
         style={{ opacity: grainOpacity }}
       />
 
-      {/* Sanity & Danger Vignette */}
+      {/* Sanity & Danger Tunnel-Vision Vignette (tightens steeply below 40% sanity & during chases) */}
       <div
         className="fixed inset-0 pointer-events-none transition-opacity duration-150"
         style={{
-          background: `radial-gradient(circle at center, transparent 42%, rgba(5, 5, 7, ${vignetteStrength}) 100%)`,
+          background: `radial-gradient(circle at center, transparent ${vignetteInnerStop}%, rgba(5, 5, 7, ${vignetteStrength}) 100%)`,
         }}
       />
 
-      {/* Subtle Low-Sanity (<40%) Pulsing Vignette & Edge Chromatic Fringe */}
-      {lowSanityFactor > 0.02 && (
+      {/* Visceral Chase / Low-Sanity Chromatic Aberration Edge Fringe */}
+      {terrorFactor > 0.04 && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            boxShadow: `inset ${Math.round(5 + terrorFactor * 18)}px 0 ${Math.round(
+              24 + terrorFactor * 44
+            )}px rgba(220, 38, 38, ${Math.min(0.42, terrorFactor * 0.28)}), inset -${Math.round(
+              5 + terrorFactor * 18
+            )}px 0 ${Math.round(24 + terrorFactor * 44)}px rgba(56, 189, 248, ${Math.min(0.32, terrorFactor * 0.22)})`,
+          }}
+        />
+      )}
+
+      {/* Subtle Low-Sanity (<40%) / Active Chase Breathing Pulse Edge */}
+      {(lowSanityFactor > 0.02 || chaseFactor > 0.15) && (
         <div
           className="fixed inset-0 pointer-events-none animate-pulse"
           style={{
-            boxShadow: `inset ${Math.round(4 + lowSanityFactor * 10)}px 0 ${Math.round(
-              24 + lowSanityFactor * 36
-            )}px rgba(220, 38, 38, ${lowSanityFactor * 0.14}), inset -${Math.round(
-              4 + lowSanityFactor * 10
-            )}px 0 ${Math.round(24 + lowSanityFactor * 36)}px rgba(56, 189, 248, ${
-              lowSanityFactor * 0.11
+            boxShadow: `inset 0 0 ${Math.round(30 + terrorFactor * 48)}px rgba(127, 29, 29, ${
+              Math.min(0.35, lowSanityFactor * 0.2 + chaseFactor * 0.22)
             })`,
-            background: `radial-gradient(circle at center, transparent 58%, rgba(30, 6, 8, ${
-              lowSanityFactor * 0.22
-            }) 100%)`,
+            background: `radial-gradient(circle at center, transparent ${Math.round(
+              58 - terrorFactor * 16
+            )}%, rgba(30, 6, 8, ${Math.min(0.38, lowSanityFactor * 0.22 + chaseFactor * 0.16)}) 100%)`,
           }}
         />
       )}
@@ -275,6 +295,15 @@ export function HUD({
               </div>
             ) : (
               <div className="flex flex-col items-center">
+                {m.isSpeaking && (
+                  <span
+                    className="mb-0.5 inline-flex items-center justify-center rounded-full p-0.5 bg-[#052e16]/85 border border-[#34d399]/75 text-[#6ee7b7] animate-pulse"
+                    style={{ boxShadow: '0 0 8px rgba(52, 211, 153, 0.7)' }}
+                    aria-label="Speaking"
+                  >
+                    <Volume2 className="w-2.5 h-2.5" />
+                  </span>
+                )}
                 <span
                   className="text-xs font-medium tracking-wide drop-shadow"
                   style={{ color: m.color || '#e7e2d5' }}
@@ -324,7 +353,7 @@ export function HUD({
 
         <div className="pt-1 border-t border-[#1e1b18] flex items-center justify-between gap-3 text-[10px] text-[#8f877d]">
           <span className="truncate">{hud.zoneName}</span>
-          {progress.act === 3 && !progress.dawnBreaking ? (
+          {progress.act >= 4 && !progress.dawnBreaking ? (
             <span className="font-mono-code text-[#ef4444] shrink-0">
               Fog {formatTimer(progress.fogTimerSeconds)}
             </span>
@@ -495,46 +524,70 @@ export function HUD({
         </div>
       </div>
 
-      {/* Bottom-Right: Voice Chat Toggle, Controls Reminder & Notes Button */}
-      <div className="fixed bottom-4 right-4 flex items-center gap-2.5 pointer-events-auto">
-        {isMultiplayer && onToggleVoice && (
+      {/* Bottom-Right: Non-blocking Voice Toast + Mic/Radio Toggle, Controls & Notes */}
+      <div className="fixed bottom-4 right-4 flex flex-col items-end gap-2 pointer-events-none">
+        {isMultiplayer && voiceToast && (
+          <div className="px-3 py-1.5 bg-[#110e0c]/95 border border-[#4a3528] text-[11px] text-[#f5e7d0] shadow-lg max-w-xs text-right">
+            {voiceToast}
+          </div>
+        )}
+        <div className="flex items-center gap-2.5 pointer-events-auto">
+          {isMultiplayer && onToggleVoice && (
+            <button
+              type="button"
+              onClick={onToggleVoice}
+              className={`flex items-center gap-1.5 px-3 py-1.5 border text-xs transition-colors cursor-pointer ${
+                hud.radioActive
+                  ? 'bg-[#2a1f08]/92 border-[#f59e0b] text-[#fde68a]'
+                  : voiceEnabled
+                    ? 'bg-[#0c261c]/90 border-[#10b981] text-[#a7f3d0]'
+                    : 'bg-[#09090a]/85 border-[#24201c] text-[#a8a29e] hover:text-white'
+              }`}
+              title="Toggle Proximity Voice Chat [V] · Hold [T] for Walkie-Talkie"
+            >
+              {hud.radioActive ? (
+                <Radio className="w-3.5 h-3.5" />
+              ) : voiceEnabled ? (
+                <Mic className="w-3.5 h-3.5" />
+              ) : (
+                <MicOff className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {hud.radioActive ? 'Radio TX' : voiceEnabled ? 'Mic On' : 'Muted'}
+              </span>
+              <span className="text-[10px] font-mono-code opacity-80">
+                · [T] Radio
+              </span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={onToggleVoice}
-            className={`flex items-center gap-1.5 px-3 py-1.5 border text-xs transition-colors cursor-pointer ${
-              voiceEnabled
-                ? 'bg-[#0c261c]/90 border-[#10b981] text-[#a7f3d0]'
-                : 'bg-[#09090a]/85 border-[#24201c] text-[#a8a29e] hover:text-white'
-            }`}
-            title="Toggle WebRTC Proximity Voice Chat"
+            onClick={() => setShowJournal((v) => !v)}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#09090a]/85 hover:bg-[#171412] border border-[#24201c] text-xs text-[#d6d0c4] transition-colors cursor-pointer"
           >
-            {voiceEnabled ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-            <span>{voiceEnabled ? 'Voice On' : 'Voice'}</span>
+            <BookOpen className="w-3.5 h-3.5 text-[#d97706]" />
+            <span>Notes ({progress.diariesRead.length}/8)</span>
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setShowJournal((v) => !v)}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-[#09090a]/85 hover:bg-[#171412] border border-[#24201c] text-xs text-[#d6d0c4] transition-colors cursor-pointer"
-        >
-          <BookOpen className="w-3.5 h-3.5 text-[#d97706]" />
-          <span>Notes ({progress.diariesRead.length}/8)</span>
-        </button>
 
-        <div className="hidden lg:flex items-center gap-2.5 px-3 py-1.5 bg-[#09090a]/80 border border-[#24201c] text-[10px] text-[#8f877d]">
-          <span>C Crouch</span>
-          <span aria-hidden="true">·</span>
-          <span>Z / RMB Zoom</span>
-          {isMultiplayer && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>Q Ping</span>
-              <span aria-hidden="true">·</span>
-              <span>T Radio</span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <span>Esc Menu</span>
+          <div className="hidden lg:flex items-center gap-2.5 px-3 py-1.5 bg-[#09090a]/80 border border-[#24201c] text-[10px] text-[#8f877d]">
+            <span>C Crouch</span>
+            <span aria-hidden="true">·</span>
+            <span>U Unstuck</span>
+            <span aria-hidden="true">·</span>
+            <span>Z / RMB Zoom</span>
+            {isMultiplayer && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Q Ping</span>
+                <span aria-hidden="true">·</span>
+                <span>V Mic</span>
+                <span aria-hidden="true">·</span>
+                <span>T Radio</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span>Esc Menu</span>
+          </div>
         </div>
       </div>
 
@@ -716,6 +769,24 @@ export function HUD({
                   <span>{muted ? 'Muted' : 'Enabled'}</span>
                 </button>
               </div>
+
+              {onToggleVoiceMuted && (
+                <div className="flex items-center justify-between text-xs text-[#c7bfb4]">
+                  <span>Character Voices</span>
+                  <button
+                    type="button"
+                    onClick={onToggleVoiceMuted}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#2c2723] hover:border-[#dc2626] text-[#e7e2d5] cursor-pointer"
+                  >
+                    {voiceMuted ? (
+                      <VolumeX className="w-3.5 h-3.5 text-[#ef4444]" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{voiceMuted ? 'Muted' : 'Enabled'}</span>
+                  </button>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-[#c7bfb4]">

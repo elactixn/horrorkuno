@@ -1,11 +1,14 @@
 import * as THREE from 'three';
-import type { EntityBehavior, EntitySyncState, EntityType, StoryStage } from './types';
+import type { EntityBehavior, EntitySyncState, EntityType, StoryAct, StoryStage } from './types';
 import {
   buildKaperosaModel,
   buildManananggalModel,
   buildTikbalangModel,
   type ArticulatedEntityRig,
 } from './EntityModels';
+import { evaluateEntityGate, type EscalationMode } from './EntityAI';
+
+export { evaluateEntityGate, type EscalationMode };
 
 export interface EntityUpdateContext {
   dt: number;
@@ -14,10 +17,14 @@ export interface EntityUpdateContext {
   playerVisible: boolean;
   playerNoiseLevel: number; // 0 (still/crouch), 0.48 (walk), 1.0 (sprint)
   playerStaringAtKaperosa: number; // 0..1 inverted gaze pull (ONLY when <=11m, center cone & clear LOS)
-  act: 1 | 2 | 3;
+  playerSanity?: number; // 0..100 for high-sanity stare retreat in STALK mode
+  act: StoryAct;
   stage: StoryStage;
+  crestsPlaced?: number; // 0..3
   houseBlackout: boolean;
+  falseVictoryTriggered?: boolean;
   dawnBreaking: boolean;
+  endingTriggered?: boolean;
   ritualStepsDone: number;
   isAuthoritative: boolean;
   playerCount?: number;
@@ -51,6 +58,10 @@ export class FolkloreEntity {
   public readonly group: THREE.Group;
   public behavior: EntityBehavior = 'patrol';
   public active = false;
+  public escalationMode: EscalationMode = 'dormant';
+  private gateSpeedMult = 1;
+  private gateHearMult = 1;
+  private gateRetreatOnStare = false;
 
   private rig: ArticulatedEntityRig;
   private waypoints: THREE.Vector3[];
@@ -173,19 +184,32 @@ export class FolkloreEntity {
   }
 
   public update(ctx: EntityUpdateContext): void {
-    const dualThreat = Boolean(ctx.dualThreatActive);
-    if (ctx.dawnBreaking) {
-      this.active = false;
-    } else if (this.type === 'kaperosa') {
-      // Elena stays active throughout Act II, or pressures the Chapel during the 45s Bell Holdout!
-      this.active = ctx.act === 2 || Boolean(ctx.chapelHoldoutActive);
-    } else if (this.type === 'manananggal') {
-      // 6–8 players trigger Dual-Threat Pressure: Manananggal stalks exterior windows in Act II too!
-      this.active = (ctx.act === 3 && ctx.houseBlackout) || (dualThreat && ctx.act === 2);
-    } else {
-      this.active =
-        ctx.act === 3 &&
-        (ctx.stage === 'ch7_maze' || ctx.stage === 'ch8_balete' || ctx.playerPos.z < -30 || dualThreat);
+    const gate = evaluateEntityGate({
+      type: this.type,
+      act: ctx.act,
+      stage: ctx.stage,
+      playerZ: ctx.playerPos.z,
+      crestsPlaced: ctx.crestsPlaced ?? 0,
+      houseBlackout: ctx.houseBlackout,
+      chapelHoldoutActive: Boolean(ctx.chapelHoldoutActive),
+      falseVictoryTriggered: Boolean(ctx.falseVictoryTriggered),
+      dawnBreaking: ctx.dawnBreaking,
+      endingTriggered: Boolean(ctx.endingTriggered),
+      dualThreatActive: ctx.dualThreatActive,
+    });
+
+    this.escalationMode = gate.mode;
+    this.gateSpeedMult = gate.speedMultiplier;
+    this.gateHearMult = gate.hearingMultiplier;
+    this.gateRetreatOnStare = gate.retreatOnHighSanityStare;
+    this.active = gate.active;
+
+    if (gate.mode === 'frozen') {
+      this.velocity.set(0, 0, 0);
+      this.currentSpeed = 0;
+      this.group.visible = false;
+      if (this.type === 'tikbalang') ctx.onTikbalangSilenceCue?.(false);
+      return;
     }
 
     this.group.visible = this.active;
@@ -247,9 +271,23 @@ export class FolkloreEntity {
 
   private updateAI(ctx: EntityUpdateContext): void {
     const playerCount = ctx.playerCount ?? 1;
-    const speedScale = playerCount >= 6 ? 1.28 : playerCount >= 3 ? 1.18 : 1.0;
-    const hearScale = playerCount >= 6 ? 1.45 : playerCount >= 3 ? 1.3 : 1.0;
+    const speedScale = (playerCount >= 6 ? 1.28 : playerCount >= 3 ? 1.18 : 1.0) * this.gateSpeedMult;
+    const hearScale = (playerCount >= 6 ? 1.45 : playerCount >= 3 ? 1.3 : 1.0) * this.gateHearMult;
     const hitCooldown = playerCount >= 6 ? 5.0 : playerCount >= 3 ? 6.5 : 8.0;
+
+    // STALK mode retreat: if player stares directly at Elena with high sanity (>=55), she recedes into mist!
+    if (
+      this.type === 'kaperosa' &&
+      this.gateRetreatOnStare &&
+      ctx.playerStaringAtKaperosa > 0.35 &&
+      (ctx.playerSanity ?? 100) >= 55 &&
+      this.catchCooldown <= 0
+    ) {
+      this.catchCooldown = 6.0;
+      this.behavior = 'stunned';
+      this.findMostDistantWaypoint(ctx.playerPos);
+      return;
+    }
 
     // Isolation targeting: strays >22m from teammates pull monster priority!
     const targetRefPos = ctx.isolatedPlayerPos ?? ctx.playerPos;
@@ -267,16 +305,18 @@ export class FolkloreEntity {
 
     const sameFloor =
       this.type !== 'kaperosa' ||
+      this.escalationMode === 'active_chase' ||
+      this.escalationMode === 'clearing' ||
       Math.abs(this.group.position.y - (ctx.playerPos.y - 1.6)) < 2.2;
 
     const canEngagePlayer =
       this.type === 'kaperosa'
-        ? (playerIndoors || Boolean(ctx.chapelHoldoutActive)) && ctx.playerVisible && (sameFloor || Boolean(ctx.chapelHoldoutActive))
+        ? (playerIndoors || Boolean(ctx.chapelHoldoutActive) || ctx.act === 5) && ctx.playerVisible && (sameFloor || Boolean(ctx.chapelHoldoutActive))
         : this.type === 'manananggal'
-          ? !playerIndoors && ctx.playerVisible && (ctx.playerPos.z <= -13 || Boolean(ctx.dualThreatActive))
-          : !playerIndoors && ctx.playerVisible && (ctx.playerPos.z < -31 || Boolean(ctx.dualThreatActive));
+          ? !playerIndoors && ctx.playerVisible && (ctx.playerPos.z <= -13 && ctx.playerPos.z >= -32)
+          : !playerIndoors && ctx.playerVisible && (ctx.playerPos.z < -31 || ctx.act === 5 || Boolean(ctx.falseVictoryTriggered));
 
-    const ritualAggro = ctx.act === 3 ? ctx.ritualStepsDone * 1.6 : 0;
+    const ritualAggro = ctx.act >= 5 ? ctx.ritualStepsDone * 1.8 : 0;
 
     // Retreating after a hit (8s invulnerability/cooldown window so players get a fair escape!)
     if (this.behavior === 'stunned') {

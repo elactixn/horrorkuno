@@ -202,9 +202,10 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
 
   const skinMat = new THREE.MeshStandardMaterial({ color: p.skinHex, roughness: 0.72, metalness: 0.02 });
   const hairMat = new THREE.MeshStandardMaterial({ color: p.hairHex, roughness: 0.85, metalness: 0.05 });
-  const topMat = new THREE.MeshStandardMaterial({ color: p.topHex, roughness: 0.82, metalness: 0.04 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: p.topAccentHex, roughness: 0.78, metalness: 0.05 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: p.pantsHex, roughness: 0.86, metalness: 0.04 });
+  // Subtle cool-moon rim emissive lift so teammates stay crisp & readable in fog
+  const topMat = new THREE.MeshStandardMaterial({ color: p.topHex, roughness: 0.78, metalness: 0.06, emissive: 0x0f1a26, emissiveIntensity: 0.22 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: p.topAccentHex, roughness: 0.74, metalness: 0.06, emissive: 0x101822, emissiveIntensity: 0.16 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: p.pantsHex, roughness: 0.84, metalness: 0.05, emissive: 0x0c1118, emissiveIntensity: 0.12 });
   const shoeMat = new THREE.MeshStandardMaterial({ color: p.shoeHex, roughness: 0.75, metalness: 0.05 });
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0x161210 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x1a1816, roughness: 0.35, metalness: 0.7 });
@@ -219,28 +220,36 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
     const hip = new THREE.Group();
     hip.position.set(side * 0.145, 0.74, 0);
 
-    const legMesh = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.62, 0.25), pantsMat);
-    legMesh.position.y = -0.31;
-    legMesh.castShadow = true;
-    hip.add(legMesh);
+    const legUpper = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.33, 0.25), pantsMat);
+    legUpper.position.y = -0.165;
+    legUpper.castShadow = true;
+    hip.add(legUpper);
+
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.33, 0);
+    const legLower = new THREE.Mesh(new THREE.BoxGeometry(0.225, 0.29, 0.235), pantsMat);
+    legLower.position.y = -0.145;
+    legLower.castShadow = true;
+    knee.add(legLower);
 
     if (p.shoeStyle === 'sneakers') {
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.14, 0.33), shoeMat);
-      shoe.position.set(0, -0.66, 0.04);
-      hip.add(shoe);
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.13, 0.32), shoeMat);
+      shoe.position.set(0, -0.33, 0.04);
+      knee.add(shoe);
     } else {
       // Tsinelas / flip-flops showing warm bare ankle & strap
-      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 0.27), skinMat);
-      foot.position.set(0, -0.64, 0.03);
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.05, 0.32), shoeMat);
-      sole.position.set(0, -0.71, 0.04);
-      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.035, 0.08), accentMat);
-      strap.position.set(0, -0.61, 0.07);
-      hip.add(foot, sole, strap);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.095, 0.26), skinMat);
+      foot.position.set(0, -0.31, 0.03);
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.048, 0.31), shoeMat);
+      sole.position.set(0, -0.38, 0.04);
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.032, 0.075), accentMat);
+      strap.position.set(0, -0.28, 0.07);
+      knee.add(foot, sole, strap);
     }
 
+    hip.add(knee);
     bodyRoot.add(hip);
-    return hip;
+    return { hip, knee };
   };
   const leftLeg = buildLeg(-1);
   const rightLeg = buildLeg(1);
@@ -292,14 +301,32 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
     torsoPivot.add(collar);
   }
 
-  // Canvas backpack accessory
+  // Soft rounded neck collar ring layered over shoulders
+  const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.042, 8, 14), accentMat);
+  collarRing.rotation.x = Math.PI / 2;
+  collarRing.scale.set(1.18, 0.92, 1);
+  collarRing.position.set(0, 0.635, 0);
+  torsoPivot.add(collarRing);
+
+  // Canvas backpack accessory with twin shoulder straps & brass buckle
   if (p.hasBackpack) {
-    const packMat = new THREE.MeshStandardMaterial({ color: 0x4f4739, roughness: 0.92 });
+    const packMat = new THREE.MeshStandardMaterial({ color: 0x52493b, roughness: 0.9, emissive: 0x0b0e12, emissiveIntensity: 0.12 });
+    const strapMat = new THREE.MeshStandardMaterial({ color: 0x363026, roughness: 0.92 });
+    const buckleMat = new THREE.MeshStandardMaterial({ color: 0xb49553, roughness: 0.42, metalness: 0.72 });
     const pack = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.44, 0.19), packMat);
     pack.position.set(0, 0.33, -0.23);
     const flap = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.14, 0.2), accentMat);
     flap.position.set(0, 0.48, -0.23);
-    torsoPivot.add(pack, flap);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.03), buckleMat);
+    buckle.position.set(0, 0.41, -0.335);
+    torsoPivot.add(pack, flap, buckle);
+    [-0.17, 0.17].forEach((sx) => {
+      const fStrap = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.56, 0.035), strapMat);
+      fStrap.position.set(sx, 0.34, 0.16);
+      const tStrap = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.04, 0.34), strapMat);
+      tStrap.position.set(sx, 0.64, -0.01);
+      torsoPivot.add(fStrap, tStrap);
+    });
   }
 
   // ---- Blocky Head + Hairstyles + Accessories ----
@@ -385,25 +412,32 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
     headPivot.add(band, knot);
   }
 
-  // ---- Blocky Arms ----
+  // ---- Rounded Shoulder/Sleeve Layered Arms ----
   const sleeveMat = p.topStyle === 'varsity' ? accentMat : topMat;
 
   const leftArm = new THREE.Group();
-  leftArm.position.set(-0.39, 0.54, 0);
-  const lSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.32, 0.22), sleeveMat);
+  leftArm.position.set(-0.38, 0.54, 0);
+  const lCap = new THREE.Mesh(new THREE.SphereGeometry(0.118, 8, 8), sleeveMat);
+  lCap.position.y = 0.02;
+  const lSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.31, 0.22), sleeveMat);
   lSleeve.position.y = -0.12;
-  const lForearm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.32, 0.2), skinMat);
-  lForearm.position.y = -0.4;
-  leftArm.add(lSleeve, lForearm);
+  const lElbow = new THREE.Group();
+  lElbow.position.set(0, -0.28, 0);
+  const lForearm = new THREE.Mesh(new THREE.BoxGeometry(0.195, 0.31, 0.195), skinMat);
+  lForearm.position.y = -0.14;
+  lElbow.add(lForearm);
+  leftArm.add(lCap, lSleeve, lElbow);
   torsoPivot.add(leftArm);
 
   const rightArm = new THREE.Group();
-  rightArm.position.set(0.39, 0.54, 0);
+  rightArm.position.set(0.38, 0.54, 0);
+  const rCap = new THREE.Mesh(new THREE.SphereGeometry(0.118, 8, 8), sleeveMat);
+  rCap.position.y = 0.02;
   const rSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.32, 0.22), sleeveMat);
   rSleeve.position.y = -0.12;
   const rForearm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.32, 0.2), skinMat);
   rForearm.position.y = -0.4;
-  rightArm.add(rSleeve, rForearm);
+  rightArm.add(rCap, rSleeve, rForearm);
 
   // Held 3D Flashlight + Volumetric Cone aligned straight along arm (-Y) axis
   // When rightArm.rotation.x = -Math.PI/2 - pitch, local -Y points forward along local +Z (= world -Z)
@@ -459,9 +493,12 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
         // Kneeling/fallen posture so teammates clearly spot a downed friend to revive!
         bodyRoot.position.y = THREE.MathUtils.damp(bodyRoot.position.y, -0.35, 8, dt);
         torsoPivot.rotation.x = THREE.MathUtils.damp(torsoPivot.rotation.x, 1.05, 8, dt);
-        leftLeg.rotation.x = -0.8;
-        rightLeg.rotation.x = -0.6;
+        leftLeg.hip.rotation.x = -0.8;
+        leftLeg.knee.rotation.x = 0.6;
+        rightLeg.hip.rotation.x = -0.6;
+        rightLeg.knee.rotation.x = 0.5;
         leftArm.rotation.x = -0.5;
+        lElbow.rotation.x = -0.4;
         rightArm.rotation.x = -0.25;
         coneMesh.visible = false;
         lens.visible = false;
@@ -471,22 +508,32 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
 
       const moving = horizontalSpeed > 0.25;
       if (moving) stridePhase += dt * Math.min(11, 3.8 + horizontalSpeed * 1.45);
-      const swing = moving ? Math.sin(stridePhase) * Math.min(0.68, horizontalSpeed * 0.14) : 0;
+      const swing = moving ? Math.sin(stridePhase) * Math.min(0.66, horizontalSpeed * 0.14) : 0;
 
-      leftLeg.rotation.x = swing;
-      rightLeg.rotation.x = -swing;
+      leftLeg.hip.rotation.x = swing;
+      leftLeg.knee.rotation.x = moving ? Math.max(0, -Math.cos(stridePhase)) * 0.48 : 0;
+      rightLeg.hip.rotation.x = -swing;
+      rightLeg.knee.rotation.x = moving ? Math.max(0, Math.cos(stridePhase)) * 0.48 : 0;
       leftArm.rotation.x = -swing * 0.85;
+      lElbow.rotation.x = moving ? -0.18 - Math.max(0, -swing) * 0.35 : -0.12 + Math.sin(elapsed * 1.7) * 0.04;
 
-      // Crouch smoothly drops height + slight torso lean
+      // Subtle idle breathing & weight-shift; crouch smoothly drops height + lean
+      const breathe = Math.sin(elapsed * 2.15);
       const targetRootY = isCrouching
         ? -0.26 + (moving ? Math.abs(Math.cos(stridePhase)) * 0.03 : 0)
         : moving
           ? Math.abs(Math.cos(stridePhase)) * 0.05
-          : Math.sin(elapsed * 1.9) * 0.015;
+          : breathe * 0.018;
       bodyRoot.position.y = THREE.MathUtils.damp(bodyRoot.position.y, targetRootY, 10, dt);
+      torsoPivot.rotation.z = THREE.MathUtils.damp(
+        torsoPivot.rotation.z,
+        moving ? Math.sin(stridePhase) * 0.025 : Math.sin(elapsed * 0.85) * 0.022,
+        6,
+        dt
+      );
       torsoPivot.rotation.x = THREE.MathUtils.damp(
         torsoPivot.rotation.x,
-        isCrouching ? 0.28 : moving ? 0.07 : 0,
+        isCrouching ? 0.28 : moving ? 0.07 : breathe * 0.012,
         10,
         dt
       );
