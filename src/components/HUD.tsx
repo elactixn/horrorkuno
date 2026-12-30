@@ -239,7 +239,11 @@ export function HUD({
       })}
 
       {/* Top-Left: Compact Stage-Driven Objective Tracker (No Oversized Top Warning Banners!) */}
-      <div className="fixed top-4 left-4 max-w-xs bg-[#09090a]/80 border border-[#24201c] px-3.5 py-3 space-y-1.5">
+      <div
+        className={`fixed top-4 left-4 max-w-xs bg-[#09090a]/80 border px-3.5 py-3 space-y-1.5 ${
+          progress.chapelHoldoutActive ? 'border-[#991b1b]' : 'border-[#24201c]'
+        }`}
+      >
         <div className="flex items-center justify-between gap-3 text-[10px] text-[#a8a29e]">
           <span className="font-display tracking-[0.14em] text-[#d97706]">
             {objectives.stageLabel}
@@ -271,11 +275,15 @@ export function HUD({
 
         <div className="pt-1 border-t border-[#1e1b18] flex items-center justify-between gap-3 text-[10px] text-[#8f877d]">
           <span className="truncate">{hud.zoneName}</span>
-          {progress.act === 3 && !progress.dawnBreaking && (
+          {progress.act === 3 && !progress.dawnBreaking ? (
             <span className="font-mono-code text-[#ef4444] shrink-0">
               Fog {formatTimer(progress.fogTimerSeconds)}
             </span>
-          )}
+          ) : hud.dualThreatActive ? (
+            <span className="font-mono-code text-[#ef4444] shrink-0">
+              Dual Threat
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -389,6 +397,12 @@ export function HUD({
             <span>
               {hud.isHiding ? 'Concealed in Aparador' : 'Hidden in Tall Cogon Grass'}
             </span>
+          </div>
+        )}
+
+        {hud.isIsolated && !hud.downed && (
+          <div className="pt-1 border-t border-[#3a1f1f] text-[10px] text-[#f87171]">
+            Isolated — stay with squad!
           </div>
         )}
       </div>

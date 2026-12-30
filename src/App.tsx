@@ -162,6 +162,7 @@ export default function App() {
         setPaused(false);
         setPhase('playing');
         sceneRef.current?.startSession({
+          playerId: network.localPlayerId,
           playerName: network.localPlayerName,
           isAuthoritative: network.mode === 'solo' || network.mode === 'host',
           progress: initialProgress,
@@ -199,6 +200,12 @@ export default function App() {
       },
       onLocalRevived: (reviverName) => {
         sceneRef.current?.reviveLocalPlayer(reviverName);
+      },
+      onCoopHoldChanged: (playerId, station) => {
+        sceneRef.current?.setRemoteCoopHold(playerId, station);
+      },
+      onIsolationUpdate: (isolatedIds) => {
+        sceneRef.current?.setIsolatedPlayerIds(isolatedIds);
       },
     });
     network.setLocalAvatarPreset(loadSavedAvatar());
@@ -240,6 +247,12 @@ export default function App() {
         if (networkRef.current) {
           setProgress({ ...networkRef.current.progress });
         }
+      },
+      onCoopHoldChanged: (station) => {
+        networkRef.current?.sendCoopHoldState(station);
+      },
+      onIsolationChanged: (isolatedIds) => {
+        networkRef.current?.broadcastIsolation(isolatedIds);
       },
       onSanityCollapsed: () => {
         if (networkRef.current?.mode === 'client') {

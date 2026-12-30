@@ -2,13 +2,21 @@ import * as THREE from 'three';
 
 export interface GameTextureSet {
   adobeStone: THREE.CanvasTexture;
+  adobeStoneBump: THREE.CanvasTexture;
   narraWood: THREE.CanvasTexture;
+  narraWoodBump: THREE.CanvasTexture;
   capizRed: THREE.CanvasTexture;
   barrioMud: THREE.CanvasTexture;
+  wetAsphalt: THREE.CanvasTexture;
+  wetAsphaltRough: THREE.CanvasTexture;
   baleteBark: THREE.CanvasTexture;
   bambooStalk: THREE.CanvasTexture;
   rustedIron: THREE.CanvasTexture;
+  rustedIronRough: THREE.CanvasTexture;
   floorPlanks: THREE.CanvasTexture;
+  floorPlanksBump: THREE.CanvasTexture;
+  cogonThatch: THREE.CanvasTexture;
+  cogonThatchBump: THREE.CanvasTexture;
 }
 
 function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -23,10 +31,11 @@ function finalizeTexture(
   canvas: HTMLCanvasElement,
   repeatX: number,
   repeatY: number,
-  anisotropy: number
+  anisotropy: number,
+  isLinearData = false
 ): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.colorSpace = isLinearData ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
@@ -215,15 +224,125 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
   }
   const rustedIron = finalizeTexture(ironCanvas, 2, 2, aniso);
 
+  // 9. Linear Bump/Roughness Data Maps (NoColorSpace for physically crisp relief!)
+  const [stoneBumpC, sbCtx] = makeCanvas(256, 256);
+  sbCtx.fillStyle = '#303030';
+  sbCtx.fillRect(0, 0, 256, 256);
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * 32;
+    for (let c = -1; c < 5; c++) {
+      const shade = 140 + Math.floor(Math.random() * 65);
+      sbCtx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      sbCtx.fillRect(c * 64 + off + 3, r * rowH + 3, 58, rowH - 6);
+    }
+  }
+  const adobeStoneBump = finalizeTexture(stoneBumpC, 3, 2, aniso, true);
+
+  const [woodBumpC, wbCtx] = makeCanvas(256, 256);
+  wbCtx.fillStyle = '#202020';
+  wbCtx.fillRect(0, 0, 256, 256);
+  for (let p = 0; p < 8; p++) {
+    wbCtx.fillStyle = '#c8c8c8';
+    wbCtx.fillRect(p * 32 + 2, 0, 28, 256);
+    for (let g = 0; g < 16; g++) {
+      wbCtx.fillStyle = 'rgba(40,40,40,0.45)';
+      wbCtx.fillRect(p * 32 + 2 + Math.random() * 25, 0, 1.5, 256);
+    }
+  }
+  const narraWoodBump = finalizeTexture(woodBumpC, 2, 2, aniso, true);
+
+  const [floorBumpC, fbCtx] = makeCanvas(256, 256);
+  fbCtx.fillStyle = '#181818';
+  fbCtx.fillRect(0, 0, 256, 256);
+  for (let p = 0; p < 10; p++) {
+    const y = p * 25.6;
+    const tone = 165 + Math.floor(Math.random() * 55);
+    fbCtx.fillStyle = `rgb(${tone},${tone},${tone})`;
+    fbCtx.fillRect(0, y + 2, 256, 22);
+  }
+  const floorPlanksBump = finalizeTexture(floorBumpC, 6, 6, aniso, true);
+
+  // 10. Weathered Wet Asphalt with reflective rainwater puddle masks
+  const [asphaltC, aCtx] = makeCanvas(256, 256);
+  const [asphaltRC, arCtx] = makeCanvas(256, 256);
+  aCtx.fillStyle = '#1f2226';
+  aCtx.fillRect(0, 0, 256, 256);
+  arCtx.fillStyle = '#dcdcdc'; // high roughness by default
+  arCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1600; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const g = 24 + Math.floor(Math.random() * 28);
+    aCtx.fillStyle = `rgb(${g},${g + 2},${g + 4})`;
+    aCtx.fillRect(x, y, 2, 2);
+  }
+  // Smooth glossy rainwater patches (low roughness = specular streetlight reflections!)
+  for (let i = 0; i < 10; i++) {
+    const px = Math.random() * 256;
+    const py = Math.random() * 256;
+    const rx = 20 + Math.random() * 34;
+    const ry = 12 + Math.random() * 22;
+    aCtx.fillStyle = 'rgba(18, 26, 36, 0.55)';
+    aCtx.beginPath();
+    aCtx.ellipse(px, py, rx, ry, Math.random() * Math.PI, 0, Math.PI * 2);
+    aCtx.fill();
+    arCtx.fillStyle = 'rgba(26, 26, 26, 0.85)';
+    arCtx.beginPath();
+    arCtx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+    arCtx.fill();
+  }
+  const wetAsphalt = finalizeTexture(asphaltC, 2, 12, aniso);
+  const wetAsphaltRough = finalizeTexture(asphaltRC, 2, 12, aniso, true);
+
+  // 11. Rusted Tin Roughness Map (rust is matte, damp iron streaks are glossier)
+  const [ironRC, irCtx] = makeCanvas(256, 256);
+  irCtx.fillStyle = '#707070';
+  irCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 140; i++) {
+    irCtx.fillStyle = 'rgba(230,230,230,0.65)';
+    irCtx.fillRect(Math.random() * 256, Math.random() * 256, 14 + Math.random() * 26, 8 + Math.random() * 18);
+  }
+  const rustedIronRough = finalizeTexture(ironRC, 2, 2, aniso, true);
+
+  // 12. Woven Cogon Thatch Roof (albedo + bump)
+  const [thatchC, tCtx] = makeCanvas(256, 256);
+  const [thatchBC, tbCtx] = makeCanvas(256, 256);
+  tCtx.fillStyle = '#382b18';
+  tCtx.fillRect(0, 0, 256, 256);
+  tbCtx.fillStyle = '#282828';
+  tbCtx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 20) {
+    for (let x = 0; x < 256; x += 6) {
+      const v = 42 + Math.floor(Math.random() * 34);
+      tCtx.fillStyle = `rgb(${v + 18}, ${v + 8}, ${Math.max(8, v - 16)})`;
+      tCtx.fillRect(x, y + (Math.random() * 3 - 1), 4, 22);
+      const b = 120 + Math.floor(Math.random() * 110);
+      tbCtx.fillStyle = `rgb(${b},${b},${b})`;
+      tbCtx.fillRect(x, y, 4, 19);
+    }
+    tCtx.fillStyle = 'rgba(10, 6, 3, 0.55)';
+    tCtx.fillRect(0, y + 18, 256, 3);
+  }
+  const cogonThatch = finalizeTexture(thatchC, 3, 2, aniso);
+  const cogonThatchBump = finalizeTexture(thatchBC, 3, 2, aniso, true);
+
   return {
     adobeStone,
+    adobeStoneBump,
     narraWood,
+    narraWoodBump,
     capizRed,
     barrioMud,
+    wetAsphalt,
+    wetAsphaltRough,
     baleteBark,
     bambooStalk,
     rustedIron,
+    rustedIronRough,
     floorPlanks,
+    floorPlanksBump,
+    cogonThatch,
+    cogonThatchBump,
   };
 }
 

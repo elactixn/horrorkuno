@@ -81,6 +81,11 @@ export const ENDINGS_CATALOG: EndingDefinition[] = [
 ];
 
 export function createInitialProgress(totalPlayers: number): WorldProgressState {
+  const count = Math.max(1, totalPlayers);
+  const requiredParts = count >= 6 ? 4 : count >= 4 ? 2 : 0;
+  const requiredIncense = count >= 6 ? 5 : count >= 4 ? 4 : 3;
+  const requiredSeals = count >= 6 ? 3 : count >= 2 ? 2 : 1;
+
   return {
     act: 1,
     chapter: 1,
@@ -127,12 +132,25 @@ export function createInitialProgress(totalPlayers: number): WorldProgressState 
     ritualPoisoned: false,
     dawnBreaking: false,
 
+    requiredParts,
+    extraPartsFound: [],
+    requiredIncense,
+    requiredSeals,
+    stairSealsUnlocked: false,
+    chapelHoldoutActive: false,
+    chapelHoldoutRemaining: count >= 3 ? 45 : 18,
+    basementGrateCranked: false,
+    basementGrateProgress: 0,
+    decoyItemsFound: [],
+    brazierHoldProgress: 0,
+    isolatedPlayerIds: [],
+
     sampaguitaCollected: [],
     diariesRead: [],
     sacrificePlayerName: null,
-    fogTimerSeconds: 420,
-    playersAlive: Math.max(1, totalPlayers),
-    totalPlayers: Math.max(1, totalPlayers),
+    fogTimerSeconds: count >= 6 ? 660 : count >= 4 ? 540 : 420,
+    playersAlive: count,
+    totalPlayers: count,
     endingTriggered: null,
     startedAt: Date.now(),
   };
@@ -200,31 +218,61 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
         ],
       };
 
-    case 'ch2_plaza':
+    case 'ch2_plaza': {
+      const partsDone = progress.extraPartsFound.length >= progress.requiredParts;
+      const dualGen = progress.totalPlayers >= 2;
       return {
         stageLabel: 'Chapter 2 — Dead Plaza & Three Trials',
-        primary:
-          progress.fuelCanFound && progress.crankFuseFound
-            ? 'Insert Fuse & Fuel — Hold [E] to crank Gate Generator'
+        primary: progress.chapelHoldoutActive
+          ? `Survive the Chapel Bell holdout (${Math.ceil(progress.chapelHoldoutRemaining)}s)`
+          : progress.fuelCanFound && progress.crankFuseFound && partsDone
+            ? dualGen
+              ? 'One holds Fuel Valve + one pulls Crank simultaneously!'
+              : 'Insert Fuse & Fuel — Hold [E] to crank Gate Generator'
             : 'Complete the Outpost, Chapel, Dry Well & Tool Shed trials',
         subtasks: [
           { label: 'Outpost Key (Barangay Outpost desk)', done: progress.outpostKeyFound },
-          { label: `Old Chapel candles (${progress.chapelCandlesLit.length}/3) → Chapel Key`, done: progress.chapelKeyFound },
+          {
+            label: progress.chapelHoldoutActive
+              ? `Chapel Bell ringing (${Math.ceil(progress.chapelHoldoutRemaining)}s left)`
+              : `Old Chapel candles (${progress.chapelCandlesLit.length}/3) → Chapel Key`,
+            done: progress.chapelKeyFound,
+            warning: progress.chapelHoldoutActive,
+          },
           { label: 'Dry Well bucket → Generator Fuel Can', done: progress.fuelCanFound },
           { label: 'Tool Shed → Generator Crank & Heavy Fuse', done: progress.crankFuseFound },
+          ...(progress.requiredParts > 0
+            ? [
+                {
+                  label: `Relay Fuse Parts (${progress.extraPartsFound.length}/${progress.requiredParts})`,
+                  done: partsDone,
+                },
+              ]
+            : []),
           ...sampTask,
         ],
       };
+    }
 
     case 'ch3_ground':
       return {
         stageLabel: 'Chapter 3 — Bahay na Bato Ground Floor',
-        primary: progress.brassCrestFound
-          ? 'Unlock the Grand Staircase Gate'
-          : 'Search Dining/Kitchen & Pantry for Amulet #1 and Brass Crest',
+        primary: !progress.stairSealsUnlocked && progress.totalPlayers >= 2
+          ? `Activate ${progress.requiredSeals} brass floor seals together (Dining, Sala, Upper)`
+          : progress.brassCrestFound
+            ? 'Unlock the Grand Staircase Gate'
+            : 'Search Dining/Kitchen & Pantry for Amulet #1 and Brass Crest',
         subtasks: [
           { label: 'Amulet #1 (Sun) inside cold rice pot', done: progress.amuletsCollected.includes('amulet_sun') },
           { label: "Brass Crest (Servant's Pantry)", done: progress.brassCrestFound },
+          ...(progress.totalPlayers >= 2
+            ? [
+                {
+                  label: `Simultaneous Brass Seals (${progress.requiredSeals} plates)`,
+                  done: progress.stairSealsUnlocked,
+                },
+              ]
+            : []),
           { label: 'Unlock Grand Staircase Gate', done: progress.stairGateUnlocked },
           ...sampTask,
         ],
@@ -252,11 +300,14 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
         stageLabel: 'Chapter 5 — Basement Oracion Altar',
         primary: !progress.trapdoorUnlocked
           ? 'Dial 1-9-2-4 on the Basement Trapdoor'
-          : !progress.altarUnlocked
-            ? 'Place 3 true brass amulets on the cellar altar'
-            : "Read Lola's Final Letter & prepare for blackout",
+          : !progress.basementGrateCranked
+            ? 'Hold [E] to crank open the Basement Iron Grate'
+            : !progress.altarUnlocked
+              ? 'Place 3 true brass amulets on the cellar altar'
+              : "Read Lola's Final Letter & prepare for blackout",
         subtasks: [
           { label: 'Unlock Basement Trapdoor (1-9-2-4)', done: progress.trapdoorUnlocked },
+          { label: 'Crank open Basement Iron Grate', done: progress.basementGrateCranked },
           { label: 'Consecrate Oracion Altar', done: progress.altarUnlocked },
           { label: "Take Lola's Final Letter", done: progress.scrollCollected },
           ...sampTask,
@@ -278,9 +329,12 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
     case 'ch7_maze':
       return {
         stageLabel: 'Chapter 7 — Bamboo Maze & Tikbalang',
-        primary: `Follow red ribbons quietly — collect Blessed Incense (${progress.incenseCollected.length}/3)`,
+        primary: `Follow red ribbons quietly — collect Blessed Incense (${progress.incenseCollected.length}/${progress.requiredIncense})`,
         subtasks: [
-          { label: `Blessed Incense Sticks (${progress.incenseCollected.length}/3)`, done: progress.incenseCollected.length >= 3 },
+          {
+            label: `Blessed Incense Sticks (${progress.incenseCollected.length}/${progress.requiredIncense})`,
+            done: progress.incenseCollected.length >= progress.requiredIncense,
+          },
           { label: 'Reach Giant Balete Clearing', done: progress.baleteEntered },
           ...sampTask,
         ],
@@ -292,10 +346,15 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
         primary:
           progress.ritualStepsDone >= 3
             ? 'Cross the Dawn Gate to escape!'
-            : 'Light the Cleansing Brazier (or offer 3 Sampaguita at Elena’s Grave)',
+            : progress.totalPlayers >= 2
+              ? 'Hold the Balete ritual circles together (30s) to ignite dawn!'
+              : 'Light the Cleansing Brazier (or offer 3 Sampaguita at Elena’s Grave)',
         subtasks: [
           { label: "Inspect Lola Soling's dropped shawl", done: progress.shawlFound },
-          { label: `Blessed Incense (${progress.incenseCollected.length}/3)`, done: progress.incenseCollected.length >= 3 },
+          {
+            label: `Blessed Incense (${progress.incenseCollected.length}/${progress.requiredIncense})`,
+            done: progress.incenseCollected.length >= progress.requiredIncense,
+          },
           { label: `Cleansing Brazier (${progress.ritualStepsDone}/3)`, done: progress.ritualStepsDone >= 3 },
           ...(progress.sampaguitaCollected.length >= 3
             ? [{ label: "Offer 3 Sampaguita at Elena's Grave (Secret Ending)", done: false }]
@@ -323,6 +382,9 @@ export function applyWorldAction(
     incenseCollected: [...prev.incenseCollected],
     sampaguitaCollected: [...prev.sampaguitaCollected],
     diariesRead: [...prev.diariesRead],
+    extraPartsFound: [...prev.extraPartsFound],
+    decoyItemsFound: [...prev.decoyItemsFound],
+    isolatedPlayerIds: [...prev.isolatedPlayerIds],
   };
 
   let dialogue: StorySubtitleEvent | null = null;
@@ -375,13 +437,30 @@ export function applyWorldAction(
     case 'light_chapel_candle':
       if (next.matchboxFound && !next.chapelCandlesLit.includes(action.candleId)) {
         next.chapelCandlesLit.push(action.candleId);
-        if (next.chapelCandlesLit.length >= 3 && !next.chapelKeyFound) {
-          next.chapelKeyFound = true;
+        if (next.chapelCandlesLit.length >= 3 && !next.chapelBellTriggered) {
           next.chapelBellTriggered = true;
-          dialogue = getStoryBeatSubtitle('chapel_key_scare', action.playerName);
+          next.chapelHoldoutActive = true;
+          next.chapelHoldoutRemaining = next.totalPlayers >= 3 ? 45 : 18;
+          dialogue = {
+            id: `chapel-holdout-${Date.now()}`,
+            speaker: 'Old Chapel Bell',
+            tagalogText: 'Huwag kayong aalis! Malapit na siyang lumabas!',
+            text: `The chapel bell tolls relentlessly — survive for ${Math.ceil(next.chapelHoldoutRemaining)} seconds until the key drops!`,
+            style: 'narrative',
+            durationMs: 4800,
+          };
         } else {
           dialogue = getStoryBeatSubtitle('candle_lit', action.playerName, next.chapelCandlesLit.length);
         }
+      }
+      break;
+
+    case 'complete_chapel_holdout':
+      if (next.chapelHoldoutActive && !next.chapelKeyFound) {
+        next.chapelHoldoutActive = false;
+        next.chapelHoldoutRemaining = 0;
+        next.chapelKeyFound = true;
+        dialogue = getStoryBeatSubtitle('chapel_key_scare', 'Chapel');
       }
       break;
 
@@ -406,8 +485,41 @@ export function applyWorldAction(
       }
       break;
 
+    case 'collect_extra_part':
+      if (!next.extraPartsFound.includes(action.partId)) {
+        next.extraPartsFound.push(action.partId);
+        dialogue = {
+          id: `part-${action.partId}`,
+          speaker: action.playerName,
+          tagalogText: `May piyesa pa (${next.extraPartsFound.length}/${next.requiredParts})...`,
+          text: `${action.playerName} recovered a brass relay fuse (${next.extraPartsFound.length}/${next.requiredParts}).`,
+          style: 'character',
+          durationMs: 3200,
+        };
+      }
+      break;
+
+    case 'inspect_decoy':
+      if (!next.decoyItemsFound.includes(action.decoyId)) {
+        next.decoyItemsFound.push(action.decoyId);
+        dialogue = {
+          id: `decoy-${action.decoyId}`,
+          speaker: action.playerName,
+          tagalogText: 'Huwad ito—gawa sa kalawang at bulok na kahoy.',
+          text: 'False lead! This relic is corroded and worthless—cross-check the notes before trusting your eyes.',
+          style: 'whisper',
+          durationMs: 4200,
+        };
+      }
+      break;
+
     case 'restore_generator':
-      if (!next.generatorRestored && next.fuelCanFound && next.crankFuseFound) {
+      if (
+        !next.generatorRestored &&
+        next.fuelCanFound &&
+        next.crankFuseFound &&
+        next.extraPartsFound.length >= next.requiredParts
+      ) {
         next.generatorRestored = true;
         next.houseDoorUnlocked = true;
         next.act = 2;
@@ -424,8 +536,26 @@ export function applyWorldAction(
       }
       break;
 
+    case 'unlock_stair_seals':
+      if (!next.stairSealsUnlocked) {
+        next.stairSealsUnlocked = true;
+        dialogue = {
+          id: `seals-${Date.now()}`,
+          speaker: action.playerName,
+          tagalogText: 'Sabay-sabay na bumigay ang mga selyo!',
+          text: 'The ancestral floor seals groan open in unison—the Grand Staircase lock is now vulnerable.',
+          style: 'narrative',
+          durationMs: 4000,
+        };
+      }
+      break;
+
     case 'unlock_stair_gate':
-      if (next.brassCrestFound && !next.stairGateUnlocked) {
+      if (
+        next.brassCrestFound &&
+        !next.stairGateUnlocked &&
+        (next.totalPlayers < 2 || next.stairSealsUnlocked)
+      ) {
         next.stairGateUnlocked = true;
         next.chapter = 4;
         next.stage = 'ch4_upper';
@@ -446,6 +576,21 @@ export function applyWorldAction(
         next.chapter = 5;
         next.stage = 'ch5_basement';
         dialogue = getChapterIntroSubtitle(5);
+      }
+      break;
+
+    case 'complete_basement_grate':
+      if (next.trapdoorUnlocked && !next.basementGrateCranked) {
+        next.basementGrateCranked = true;
+        next.basementGrateProgress = 1;
+        dialogue = {
+          id: `grate-${Date.now()}`,
+          speaker: action.playerName,
+          tagalogText: 'Bukas na ang rehas sa ilalim...',
+          text: 'The heavy iron grate slams upward into the cellar ceiling. The Oracion Altar awaits below.',
+          style: 'narrative',
+          durationMs: 3800,
+        };
       }
       break;
 

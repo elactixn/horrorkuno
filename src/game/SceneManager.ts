@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
+  CoopHoldStation,
   DiaryEntry,
   EntitySyncState,
   EntityType,
@@ -61,7 +62,12 @@ interface InteractableNode {
     | 'elena_grave'
     | 'dawn_gate'
     | 'sacrifice_lever'
-    | 'backroad_gate';
+    | 'backroad_gate'
+    | 'fuel_valve'
+    | 'pressure_plate'
+    | 'basement_grate'
+    | 'extra_part'
+    | 'decoy_relic';
   floor: FloorLevel;
   label: string;
   subtext: string;
@@ -103,6 +109,8 @@ export interface SceneManagerCallbacks {
   onLocalDowned: () => void;
   onReviveTeammate: (targetPlayerId: string) => void;
   onFogTimerTick: (secondsLeft: number) => void;
+  onCoopHoldChanged?: (station: CoopHoldStation | null) => void;
+  onIsolationChanged?: (isolatedPlayerIds: string[]) => void;
   onSanityCollapsed: () => void;
   onPauseRequested: () => void;
 }
@@ -124,11 +132,15 @@ const _flashDir = new THREE.Vector3(0, 0, -1);
 const _flashQuat = new THREE.Quaternion();
 const _entityLookTarget = new THREE.Vector3();
 const _nightFogColor = new THREE.Color(0x0f1624);
+const _houseFogColor = new THREE.Color(0x1a140e);
+const _blackoutFogColor = new THREE.Color(0x200b0f);
 const _dawnFogColor = new THREE.Color(0x3a2a1d);
-const _nightHemiSky = new THREE.Color(0x304564);
+const _targetFogColor = new THREE.Color(0x0f1624);
+const _nightHemiSky = new THREE.Color(0x1b263b);
 const _dawnHemiSky = new THREE.Color(0xd99b52);
 const _nightMoon = new THREE.Color(0x6b88b0);
 const _dawnSun = new THREE.Color(0xf5b362);
+const _isolatedPosTmp = new THREE.Vector3();
 
 function detectSoftwareGl(): boolean {
   try {
@@ -259,6 +271,19 @@ export class SceneManager {
   private grassInstMesh: THREE.InstancedMesh | null = null;
   private hangingRibbons: THREE.Mesh[] = [];
   private laundryLines: THREE.Mesh[] = [];
+  private mistSheets: THREE.Mesh[] = [];
+
+  // Anti-speedrun co-op scaling state
+  private localPlayerId = 'solo-local';
+  private localHoldStation: CoopHoldStation | null = null;
+  private coopHolds: Map<string, CoopHoldStation> = new Map();
+  private generatorHoldProgress = 0;
+  private brazierHoldProgress = 0;
+  private chapelHoldoutBellAcc = 0;
+  private lastIsolationCheck = 0;
+  private isIsolated = false;
+  private sealMeshes: Record<string, THREE.Mesh> = {};
+  private brazierCircleMesh: THREE.Mesh | null = null;
 
   // Player flashlight
   private flashlight: THREE.SpotLight;
@@ -430,10 +455,11 @@ export class SceneManager {
   }
 
   private setupPermanentLighting(): void {
-    this.hemiLight = new THREE.HemisphereLight(0x304564, 0x0b0f14, 0.48);
+    // Moonlight sky #1b263b / ground #0a0c10 keeps shadows deep navy-charcoal (never crushed black!)
+    this.hemiLight = new THREE.HemisphereLight(0x1b263b, 0x0a0c10, 0.56);
     this.scene.add(this.hemiLight);
 
-    this.moonLight = new THREE.DirectionalLight(0x6b88b0, 0.62);
+    this.moonLight = new THREE.DirectionalLight(0x6b88b0, 0.68);
     this.moonLight.position.set(18, 36, 28);
     if (!this.isSoftwareGl) {
       this.moonLight.castShadow = true;
@@ -502,23 +528,29 @@ export class SceneManager {
   }
 
   private buildWorld(): void {
-    // Extended provincial ground plane
+    // Extended provincial ground plane with damp soil & subtle bump relief
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(260, 260),
-      new THREE.MeshStandardMaterial({ map: this.textures.barrioMud, roughness: 0.9, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        map: this.textures.barrioMud,
+        bumpMap: this.textures.adobeStoneBump,
+        bumpScale: 0.04,
+        roughness: 0.9,
+        metalness: 0.05,
+      })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     this.scene.add(ground);
 
-    // Rain-soaked cobblestone road from Bridge to Bahay na Bato
+    // Rain-soaked wet asphalt road with puddle roughness map catching streetlight glares
     const road = new THREE.Mesh(
       new THREE.PlaneGeometry(5.6, 44),
       new THREE.MeshStandardMaterial({
-        map: this.textures.adobeStone,
-        color: 0x524d47,
-        roughness: 0.84,
-        metalness: 0.08,
+        map: this.textures.wetAsphalt,
+        roughnessMap: this.textures.wetAsphaltRough,
+        roughness: 0.92,
+        metalness: 0.14,
       })
     );
     road.rotation.x = -Math.PI / 2;
@@ -531,7 +563,281 @@ export class SceneManager {
     this.buildZone3And4And5BahayNaBato();
     this.buildZone6CourtyardMazeAndBalete();
     this.buildBarrioEnvironmentDetails();
+    this.buildVolumetricLightShaftsAndMist();
     this.buildCollectiblesAndNotes();
+    this.buildCoopGatesAndScaledItems();
+  }
+
+  /**
+   * Zero-PointLight volumetric additive light shafts + drifting low ground mist sheets.
+   */
+  private buildVolumetricLightShaftsAndMist(): void {
+    const addShaft = (
+      color: number,
+      x: number,
+      y: number,
+      z: number,
+      radius: number,
+      height: number,
+      opacity: number,
+      rotX = 0,
+      rotZ = 0
+    ) => {
+      const geo = new THREE.ConeGeometry(radius, height, 14, 1, true);
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      const cone = new THREE.Mesh(geo, mat);
+      cone.position.set(x, y, z);
+      cone.rotation.set(rotX, 0, rotZ);
+      this.scene.add(cone);
+    };
+
+    // Streetlamp amber volumetric cones
+    addShaft(0xffa44c, -4.5, 2.2, 48.0, 2.8, 4.4, 0.045);
+    addShaft(0xffa44c, 0, 2.3, 29.0, 3.2, 4.6, 0.04);
+    addShaft(0xffa44c, 12.2, 1.4, 33.5, 1.9, 2.8, 0.04);
+    // Old Chapel stained-glass crimson light shaft
+    addShaft(0xb91c1c, -14.8, 1.9, 29.0, 2.4, 3.8, 0.055, 0, 0.25);
+    // Bahay na Bato 2nd floor red capiz window shafts angled outward
+    [-6.5, -2.5, 2.5, 6.5].forEach((wx) => {
+      addShaft(0x9e1c1c, wx, 4.3, 15.2, 1.35, 3.6, 0.048, 0.65, 0);
+    });
+    // Giant Balete clearing golden brazier shaft
+    addShaft(0xffa838, 0, 3.0, -64.5, 3.4, 6.0, 0.032, Math.PI, 0);
+
+    // Drifting ground mist sheets hugging the road, plaza, courtyard & bamboo grove
+    const mistCanvas = document.createElement('canvas');
+    mistCanvas.width = 128;
+    mistCanvas.height = 128;
+    const mCtx = mistCanvas.getContext('2d')!;
+    const grad = mCtx.createRadialGradient(64, 64, 6, 64, 64, 62);
+    grad.addColorStop(0, 'rgba(130, 152, 182, 0.24)');
+    grad.addColorStop(0.55, 'rgba(92, 114, 146, 0.09)');
+    grad.addColorStop(1, 'rgba(20, 28, 42, 0)');
+    mCtx.fillStyle = grad;
+    mCtx.fillRect(0, 0, 128, 128);
+    const mistTex = new THREE.CanvasTexture(mistCanvas);
+
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: mistTex,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mistPositions: [number, number, number, number][] = [
+      [0, 0.32, 46, 18],
+      [-2, 0.36, 33, 22],
+      [3, 0.35, 22, 20],
+      [-4, 0.4, -20, 24],
+      [4, 0.38, -26, 22],
+      [0, 0.44, -44, 24],
+      [-5, 0.42, -55, 22],
+      [0, 0.48, -68, 28],
+    ];
+    mistPositions.forEach(([mx, my, mz, size]) => {
+      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mistMat);
+      sheet.rotation.x = -Math.PI / 2;
+      sheet.position.set(mx, my, mz);
+      this.mistSheets.push(sheet);
+      this.scene.add(sheet);
+    });
+  }
+
+  /**
+   * Anti-speedrun co-op gates & scaled items (pre-allocated once at startup, zero runtime alloc!).
+   */
+  private buildCoopGatesAndScaledItems(): void {
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd4a038,
+      emissive: 0x6b4510,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+      metalness: 0.85,
+    });
+    const valveRedMat = new THREE.MeshStandardMaterial({
+      color: 0xb91c1c,
+      emissive: 0x450a0a,
+      emissiveIntensity: 0.35,
+      roughness: 0.48,
+      metalness: 0.65,
+    });
+    const decoyMat = new THREE.MeshStandardMaterial({
+      color: 0x5c463c,
+      emissive: 0x3b1212,
+      emissiveIntensity: 0.38,
+      roughness: 0.85,
+      metalness: 0.25,
+    });
+
+    // 1. Generator Fuel Valve station (paired with Generator Crank at 6.8, 19.5)
+    const valveGroup = new THREE.Group();
+    valveGroup.position.set(9.1, 0, 19.5);
+    const vPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 1.35, 8), new THREE.MeshStandardMaterial({ color: 0x3b3b3b, roughness: 0.6, metalness: 0.8 }));
+    vPipe.position.y = 0.68;
+    const vWheel = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.05, 8, 16), valveRedMat);
+    vWheel.position.set(0, 1.25, 0.18);
+    valveGroup.add(vPipe, vWheel, makeGlowHalo(0xd97706, 0.65));
+    this.scene.add(valveGroup);
+    this.interactables.push({
+      id: 'fuel_valve',
+      kind: 'fuel_valve',
+      floor: 'exterior',
+      label: 'Hold [E] on Fuel Valve',
+      subtext: 'Hold simultaneously while a teammate cranks the Generator!',
+      position: new THREE.Vector3(9.1, 0.9, 19.5),
+      radius: 2.3,
+      mesh: valveGroup,
+    });
+
+    // 2. Three Ancestral Brass Floor Seals (Dining, Sala, East Hall — simultaneous press!)
+    const sealConfigs: { id: 'plate_dining' | 'plate_sala' | 'plate_upper'; label: string; pos: [number, number, number] }[] = [
+      { id: 'plate_dining', label: 'Hold [E] Dining Brass Seal', pos: [-8.5, 0.06, 6.2] },
+      { id: 'plate_sala', label: 'Hold [E] Sala Brass Seal', pos: [0, 0.06, 7.6] },
+      { id: 'plate_upper', label: 'Hold [E] East Hall Brass Seal', pos: [8.6, 0.06, 6.2] },
+    ];
+    sealConfigs.forEach((sc) => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xc2922f,
+        emissive: 0x5c3a0a,
+        emissiveIntensity: 0.42,
+        roughness: 0.4,
+        metalness: 0.8,
+      });
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.82, 0.08, 16), mat);
+      plate.position.set(...sc.pos);
+      this.scene.add(plate);
+      this.sealMeshes[sc.id] = plate;
+      this.interactables.push({
+        id: sc.id,
+        kind: 'pressure_plate',
+        floor: 'ground',
+        label: sc.label,
+        subtext: 'Activate simultaneously with teammates to break the staircase seals',
+        position: new THREE.Vector3(...sc.pos),
+        radius: 2.0,
+        mesh: plate,
+      });
+    });
+
+    // 3. Basement Iron Grate Crank (18s mechanical holdout before the Oracion Altar!)
+    const grateCrank = new THREE.Group();
+    grateCrank.position.set(-1.4, 0, -8.2);
+    const gPost = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.1, 0.32), new THREE.MeshStandardMaterial({ color: 0x2c2824, roughness: 0.7, metalness: 0.75 }));
+    gPost.position.y = 0.55;
+    const gWheel = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.04, 8, 14), brassMat);
+    gWheel.position.set(0, 0.98, 0.22);
+    grateCrank.add(gPost, gWheel, makeGlowHalo(0xd97706, 0.52));
+    this.scene.add(grateCrank);
+    this.interactables.push({
+      id: 'basement_grate',
+      kind: 'basement_grate',
+      floor: 'ground',
+      label: 'Hold [E] to Crank Iron Grate',
+      subtext: 'Slowly lifts the rusted cellar grate to the Oracion Altar',
+      position: new THREE.Vector3(-1.4, 0.9, -8.2),
+      radius: 2.4,
+      mesh: grateCrank,
+    });
+
+    // 4. Scaled Relay Fuse Parts (active when playerCount >= 4!)
+    const extraParts: { id: string; pos: [number, number, number]; loc: string }[] = [
+      { id: 'part_1', pos: [11.5, 0.7, 25.0], loc: 'East Plaza fence alcove' },
+      { id: 'part_2', pos: [-9.2, 0.7, 23.0], loc: 'Behind Old Chapel pews' },
+      { id: 'part_3', pos: [4.2, 0.7, 36.2], loc: 'Barangay signpost crates' },
+      { id: 'part_4', pos: [-11.5, 0.7, 39.2], loc: 'West bamboo border shrine' },
+    ];
+    extraParts.forEach((ep) => {
+      const g = new THREE.Group();
+      g.position.set(...ep.pos);
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.16, 0.32), brassMat), makeGlowHalo(0xf59e0b, 0.42));
+      g.visible = false;
+      this.scene.add(g);
+      this.interactables.push({
+        id: ep.id,
+        kind: 'extra_part',
+        floor: 'exterior',
+        label: 'Take Relay Fuse Part',
+        subtext: ep.loc,
+        position: new THREE.Vector3(...ep.pos),
+        radius: 2.4,
+        mesh: g,
+        hiddenUntilUnlocked: true,
+      });
+    });
+
+    // 5. Extra Blessed Incense Sticks for 4–8 player expanded Bamboo Maze objective
+    const extraIncense: { id: string; pos: [number, number, number]; loc: string }[] = [
+      { id: 'incense_4', pos: [-10.5, 0.65, -52.5], loc: 'Deep West bamboo dead-end' },
+      { id: 'incense_5', pos: [10.5, 0.65, -40.5], loc: 'Deep East bamboo thicket' },
+    ];
+    extraIncense.forEach((ei) => {
+      const g = new THREE.Group();
+      g.position.set(...ei.pos);
+      const stick = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.03, 0.03, 0.48, 8),
+        new THREE.MeshStandardMaterial({ color: 0xb03030, emissive: 0xd97706, emissiveIntensity: 0.5 })
+      );
+      stick.rotation.z = 0.25;
+      g.add(stick, makeGlowHalo(0xd97706, 0.38));
+      g.visible = false;
+      this.scene.add(g);
+      this.interactables.push({
+        id: ei.id,
+        kind: 'incense',
+        floor: 'exterior',
+        label: 'Take Blessed Incense Stick',
+        subtext: ei.loc,
+        position: new THREE.Vector3(...ei.pos),
+        radius: 2.4,
+        mesh: g,
+        hiddenUntilUnlocked: true,
+      });
+    });
+
+    // 6. Decoy / False Lead Relics (warn squads to cross-check notes!)
+    const decoys: { id: string; floor: FloorLevel; pos: [number, number, number]; label: string }[] = [
+      { id: 'decoy_fuse', floor: 'exterior', pos: [8.8, 0.72, 28.5], label: 'Corroded Fuse Box (Inspect)' },
+      { id: 'decoy_incense', floor: 'exterior', pos: [3.2, 0.65, -45.5], label: 'Blackened Bark Stick (Inspect)' },
+    ];
+    decoys.forEach((d) => {
+      const g = new THREE.Group();
+      g.position.set(...d.pos);
+      g.add(new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), decoyMat), makeGlowHalo(0x7f1d1d, 0.38));
+      this.scene.add(g);
+      this.interactables.push({
+        id: d.id,
+        kind: 'decoy_relic',
+        floor: d.floor,
+        label: d.label,
+        subtext: 'Something feels wrong about this piece...',
+        position: new THREE.Vector3(...d.pos),
+        radius: 2.2,
+        mesh: g,
+      });
+    });
+
+    // 7. Balete Ritual Circle Ring (30s co-op simultaneous holdout!)
+    const ringGeo = new THREE.RingGeometry(3.8, 4.35, 32);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xd97706,
+      transparent: true,
+      opacity: 0.25,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    const circle = new THREE.Mesh(ringGeo, ringMat);
+    circle.rotation.x = -Math.PI / 2;
+    circle.position.set(0, 0.06, -64.5);
+    this.brazierCircleMesh = circle;
+    this.scene.add(circle);
   }
 
   /**
@@ -543,7 +849,7 @@ export class SceneManager {
    * - Invisible LOS occluder boxes matching walls so Elena gaze check respects walls/doors
    */
   private buildBarrioEnvironmentDetails(): void {
-    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x35291f, roughness: 0.92 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x35291f, roughness: 0.92 });
     const wireMat = new THREE.MeshBasicMaterial({ color: 0x0a0d12 });
     const puddleMat = new THREE.MeshStandardMaterial({
       color: 0x162233,
@@ -707,9 +1013,10 @@ export class SceneManager {
   // ZONE 1: BRIDGE & WAITING SHED (Chapter 1)
   // =========================================================================
   private buildZone1BridgeAndShed(): void {
-    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x3d2f24, roughness: 0.9 });
-    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughness: 0.68, metalness: 0.52 });
-    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x3d2f24, roughness: 0.9 });
+    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughnessMap: this.textures.rustedIronRough, roughness: 0.85, metalness: 0.52 });
+    const cogonMat = new THREE.MeshStandardMaterial({ map: this.textures.cogonThatch, bumpMap: this.textures.cogonThatchBump, bumpScale: 0.07, roughness: 0.96, metalness: 0.02 });
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.05, roughness: 0.9 });
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.55, metalness: 0.82 });
 
     // Collapsed wooden footbridge + caution ropes behind spawn (Z = 56.5)
@@ -736,7 +1043,7 @@ export class SceneManager {
     wBack.position.set(-1.1, 1.25, 0);
     const wBench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.52, 3.2), woodMat);
     wBench.position.set(-0.58, 0.26, 0);
-    const wRoof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 4.2), yeroMat);
+    const wRoof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 4.2), cogonMat);
     wRoof.position.set(0, 2.58, 0);
     wRoof.rotation.z = -0.12;
     [-1.6, 1.6].forEach((pz) => {
@@ -856,9 +1163,9 @@ export class SceneManager {
   // ZONE 2: THE DEAD PLAZA & THREE TRIALS (Chapter 2)
   // =========================================================================
   private buildZone2DeadPlaza(): void {
-    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9 });
-    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x3d2f24, roughness: 0.9 });
-    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughness: 0.68, metalness: 0.52 });
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.055, roughness: 0.9 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x3d2f24, roughness: 0.9 });
+    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughnessMap: this.textures.rustedIronRough, roughness: 0.85, metalness: 0.52 });
 
     // 1. Barangay Outpost (East: 12.5, 0, 33.5)
     const op = new THREE.Group();
@@ -1064,9 +1371,9 @@ export class SceneManager {
   // ZONES 3, 4 & 5: MULTI-FLOOR BAHAY NA BATO (Ground 0m, Upper +4.2m, Basement -1.8m)
   // =========================================================================
   private buildZone3And4And5BahayNaBato(): void {
-    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9, metalness: 0.05 });
-    const narraMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, roughness: 0.74, metalness: 0.08 });
-    const floorMat = new THREE.MeshStandardMaterial({ map: this.textures.floorPlanks, roughness: 0.62, metalness: 0.08 });
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.06, roughness: 0.9, metalness: 0.05 });
+    const narraMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.045, roughness: 0.74, metalness: 0.08 });
+    const floorMat = new THREE.MeshStandardMaterial({ map: this.textures.floorPlanks, bumpMap: this.textures.floorPlanksBump, bumpScale: 0.04, roughness: 0.62, metalness: 0.08 });
     const capizMat = new THREE.MeshStandardMaterial({
       map: this.textures.capizRed,
       emissive: 0x7f1d1d,
@@ -1074,7 +1381,7 @@ export class SceneManager {
       emissiveIntensity: 1.35,
       roughness: 0.4,
     });
-    const roofMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, color: 0x241c18, roughness: 0.75, metalness: 0.45 });
+    const roofMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughnessMap: this.textures.rustedIronRough, color: 0x241c18, roughness: 0.88, metalness: 0.45 });
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.55, metalness: 0.82 });
 
     // Ground floor slab
@@ -1416,9 +1723,9 @@ export class SceneManager {
   private buildZone6CourtyardMazeAndBalete(): void {
     const barkMat = new THREE.MeshStandardMaterial({ map: this.textures.baleteBark, roughness: 0.94, metalness: 0.04 });
     const canopyMat = new THREE.MeshStandardMaterial({ color: 0x0b120d, roughness: 0.95 });
-    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9 });
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.055, roughness: 0.9 });
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.52, metalness: 0.82 });
-    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x36281e, roughness: 0.9 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x36281e, roughness: 0.9 });
 
     // 2-Switch Back Gate at Z = -32.0 leading into Bamboo Grove
     this.backGateLeft = new THREE.Group();
@@ -1833,25 +2140,31 @@ export class SceneManager {
     rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
     this.rainPoints = new THREE.Points(
       rainGeo,
-      new THREE.PointsMaterial({ color: 0x8ba0b5, size: 0.1, transparent: true, opacity: 0.36, depthWrite: false })
+      new THREE.PointsMaterial({
+        color: 0x9bb4cc,
+        size: 0.13,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      })
     );
     this.scene.add(this.rainPoints);
 
-    const sporePos = new Float32Array(110 * 3);
-    for (let i = 0; i < 110; i++) {
-      sporePos[i * 3] = (Math.random() - 0.5) * 28;
-      sporePos[i * 3 + 1] = 0.5 + Math.random() * 7;
-      sporePos[i * 3 + 2] = -72 + (Math.random() - 0.5) * 24;
+    const sporePos = new Float32Array(180 * 3);
+    for (let i = 0; i < 180; i++) {
+      sporePos[i * 3] = (Math.random() - 0.5) * 32;
+      sporePos[i * 3 + 1] = 0.45 + Math.random() * 8;
+      sporePos[i * 3 + 2] = -70 + (Math.random() - 0.5) * 28;
     }
     const sporeGeo = new THREE.BufferGeometry();
     sporeGeo.setAttribute('position', new THREE.BufferAttribute(sporePos, 3));
     this.sporePoints = new THREE.Points(
       sporeGeo,
       new THREE.PointsMaterial({
-        color: 0xd9b36c,
-        size: 0.12,
+        color: 0xf4c368,
+        size: 0.14,
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.58,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
@@ -1897,13 +2210,21 @@ export class SceneManager {
   // =========================================================================
 
   public startSession(params: {
+    playerId?: string;
     playerName: string;
     isAuthoritative: boolean;
     progress: WorldProgressState;
   }): void {
+    this.localPlayerId = params.playerId ?? 'solo-local';
     this.localPlayerName = params.playerName;
     this.isAuthoritative = params.isAuthoritative;
     this.progress = params.progress;
+    this.localHoldStation = null;
+    this.coopHolds.clear();
+    this.generatorHoldProgress = 0;
+    this.brazierHoldProgress = 0;
+    this.chapelHoldoutBellAcc = 0;
+    this.isIsolated = false;
     this.playing = true;
     this.paused = false;
 
@@ -2094,7 +2415,22 @@ export class SceneManager {
         it.consumed = progress.scrollCollected;
         it.mesh.visible = progress.altarUnlocked && !progress.scrollCollected;
       }
-      if (it.kind === 'incense' && progress.incenseCollected.includes(it.id)) { it.consumed = true; it.mesh.visible = false; }
+      if (it.kind === 'incense') {
+        const idx = parseInt(it.id.replace('incense_', ''), 10);
+        const needed = !Number.isFinite(idx) || idx <= progress.requiredIncense;
+        it.consumed = progress.incenseCollected.includes(it.id);
+        it.mesh.visible = needed && !it.consumed;
+      }
+      if (it.kind === 'extra_part') {
+        const idx = parseInt(it.id.replace('part_', ''), 10);
+        const needed = Number.isFinite(idx) && idx <= progress.requiredParts;
+        it.consumed = progress.extraPartsFound.includes(it.id);
+        it.mesh.visible = needed && !it.consumed;
+      }
+      if (it.kind === 'decoy_relic') {
+        it.consumed = progress.decoyItemsFound.includes(it.id);
+        it.mesh.visible = progress.totalPlayers >= 3 && !it.consumed;
+      }
       if (it.kind === 'sampaguita' && progress.sampaguitaCollected.includes(it.id)) { it.consumed = true; it.mesh.visible = false; }
       if (it.id === 'lola_shawl' && progress.shawlFound) { it.consumed = true; it.mesh.visible = false; }
     });
@@ -2106,10 +2442,16 @@ export class SceneManager {
       }
     });
     if (progress.chapelBellTriggered && (!prev || !prev.chapelBellTriggered)) {
-      this.audio.playChapelBell();
+      this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
       this.chapelLight.color.setHex(0x991b1b);
       this.chapelCandleFlames.forEach((f) => (f.material as THREE.MeshBasicMaterial).color.setHex(0xdc2626));
+    }
+    if (progress.chapelKeyFound && (!prev || !prev.chapelKeyFound)) {
       this.chapelKeyNode.mesh.visible = true;
+      this.audio.playMetalGateSlam3D({ x: -14.8, y: 1.5, z: 29.0 });
+    }
+    if (progress.stairGateUnlocked && (!prev || !prev.stairGateUnlocked)) {
+      this.audio.playMetalGateSlam3D({ x: 3.1, y: 1.5, z: 1.5 });
     }
 
     // One-shot sound cues & doors
@@ -2198,6 +2540,19 @@ export class SceneManager {
       av.group.visible = false;
       this.remoteAvatars.delete(playerId);
     }
+    this.coopHolds.delete(playerId);
+  }
+
+  public setRemoteCoopHold(playerId: string, station: CoopHoldStation | null): void {
+    if (station) this.coopHolds.set(playerId, station);
+    else this.coopHolds.delete(playerId);
+  }
+
+  public setIsolatedPlayerIds(ids: string[]): void {
+    if (this.progress) {
+      this.progress.isolatedPlayerIds = ids;
+    }
+    this.isIsolated = ids.includes(this.localPlayerId);
   }
 
   private clearRemoteAvatars(): void {
@@ -2468,7 +2823,12 @@ export class SceneManager {
         }
         break;
       case 'altar':
-        if (!this.progress.altarUnlocked && this.progress.trapdoorUnlocked && this.progress.amuletsCollected.length >= 3) {
+        if (
+          !this.progress.altarUnlocked &&
+          this.progress.trapdoorUnlocked &&
+          this.progress.basementGrateCranked &&
+          this.progress.amuletsCollected.length >= 3
+        ) {
           this.audio.playPickup('sampaguita');
           this.callbacks.onPickupDelta(node.id, { kind: 'unlock_altar', playerName: this.localPlayerName });
         }
@@ -2495,6 +2855,16 @@ export class SceneManager {
         node.consumed = true; node.mesh.visible = false;
         this.audio.playPickup('amulet');
         this.callbacks.onPickupDelta(node.id, { kind: 'collect_incense', incenseId: node.id, playerName: this.localPlayerName });
+        break;
+      case 'extra_part':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('key');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_extra_part', partId: node.id, playerName: this.localPlayerName });
+        break;
+      case 'decoy_relic':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playWoodSlam(0.45);
+        this.callbacks.onPickupDelta(node.id, { kind: 'inspect_decoy', decoyId: node.id, playerName: this.localPlayerName });
         break;
       case 'sampaguita':
         node.consumed = true; node.mesh.visible = false;
@@ -2554,15 +2924,31 @@ export class SceneManager {
     return best;
   }
 
+  private setLocalHoldStation(next: CoopHoldStation | null): void {
+    if (this.localHoldStation === next) return;
+    this.localHoldStation = next;
+    if (next) this.coopHolds.set(this.localPlayerId, next);
+    else this.coopHolds.delete(this.localPlayerId);
+    this.callbacks.onCoopHoldChanged?.(next);
+  }
+
   private updateHoldInteractions(dt: number, nearest: InteractableNode | null): void {
     if (!this.keysPressed['KeyE'] || !this.progress || this.isModalOpen() || this.isHiding) {
-      this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+      this.holdProgress = 0;
+      this.holdLabel = null;
+      this.holdTargetId = null;
+      this.setLocalHoldStation(null);
+      // Decay dual-held generator progress smoothly when released
+      if (this.generatorHoldProgress > 0 && !this.progress?.generatorRestored) {
+        this.generatorHoldProgress = Math.max(0, this.generatorHoldProgress - dt * 0.14);
+      }
       return;
     }
 
     // Hold E for 3s to revive a downed co-op teammate!
     const downedMate = this.findDownedTeammateNearby();
     if (downedMate) {
+      this.setLocalHoldStation(null);
       if (this.holdTargetId !== `revive-${downedMate.state.id}`) {
         this.holdTargetId = `revive-${downedMate.state.id}`;
         this.holdProgress = 0;
@@ -2570,7 +2956,9 @@ export class SceneManager {
       this.holdLabel = `Reviving ${downedMate.state.name}...`;
       this.holdProgress = Math.min(1, this.holdProgress + dt / 3.0);
       if (this.holdProgress >= 1) {
-        this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+        this.holdProgress = 0;
+        this.holdLabel = null;
+        this.holdTargetId = null;
         this.audio.playPickup('sampaguita');
         this.callbacks.onReviveTeammate(downedMate.state.id);
       }
@@ -2578,7 +2966,10 @@ export class SceneManager {
     }
 
     if (!nearest) {
-      this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+      this.holdProgress = 0;
+      this.holdLabel = null;
+      this.holdTargetId = null;
+      this.setLocalHoldStation(null);
       return;
     }
 
@@ -2592,51 +2983,146 @@ export class SceneManager {
       this.holdProgress = Math.min(1, this.holdProgress + dt / duration);
       if (onTick) onTick();
       if (this.holdProgress >= 1) {
-        this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+        this.holdProgress = 0;
+        this.holdLabel = null;
+        this.holdTargetId = null;
         onDone?.();
       }
     };
 
+    const partsReady =
+      this.progress.fuelCanFound &&
+      this.progress.crankFuseFound &&
+      this.progress.extraPartsFound.length >= this.progress.requiredParts;
+
     if (nearest.kind === 'sari_shutter' && !this.progress.sariShutterOpen) {
+      this.setLocalHoldStation(null);
       advanceHold('sari', 'Prying open rusted shutter...', 1.8, undefined, () => {
         this.audio.playDoorCreak();
         this.callbacks.onPickupDelta('sari_shutter', { kind: 'open_sari_shutter', playerName: this.localPlayerName });
       });
     } else if (nearest.kind === 'well_winch' && this.progress.outpostKeyFound && !this.progress.wellBucketLowered) {
+      this.setLocalHoldStation(null);
       advanceHold('well', 'Lowering bucket into Dry Well...', 1.9, undefined, () => {
         this.callbacks.onPickupDelta('well_winch', { kind: 'lower_well_bucket', playerName: this.localPlayerName });
       });
-    } else if (nearest.kind === 'generator' && !this.progress.generatorRestored && this.progress.fuelCanFound && this.progress.crankFuseFound) {
+    } else if (nearest.kind === 'fuel_valve' && !this.progress.generatorRestored && partsReady) {
+      this.setLocalHoldStation('fuel_valve');
+      this.holdLabel = 'Holding Fuel Valve open — wait for Crank!';
+      this.holdProgress = this.generatorHoldProgress;
+    } else if (nearest.kind === 'pressure_plate' && !this.progress.stairSealsUnlocked) {
+      const station = nearest.id as CoopHoldStation;
+      this.setLocalHoldStation(station);
+      const activeSeals = this.countActiveSeals();
+      this.holdLabel = `Brass Seal active (${activeSeals}/${this.progress.requiredSeals}) — hold with team!`;
+      this.holdProgress = Math.min(1, activeSeals / Math.max(1, this.progress.requiredSeals));
+    } else if (nearest.kind === 'basement_grate' && this.progress.trapdoorUnlocked && !this.progress.basementGrateCranked) {
+      this.setLocalHoldStation(null);
+      const dur = this.progress.totalPlayers >= 3 ? 18.0 : 9.0;
       advanceHold(
-        'gen',
-        'Pull-starting diesel generator...',
-        2.4,
+        'grate',
+        'Cranking heavy Basement Iron Grate...',
+        dur,
         () => {
           this.crankTickAcc += dt;
-          if (this.crankTickAcc >= 0.34) {
+          if (this.crankTickAcc >= 0.55) {
             this.crankTickAcc = 0;
             this.audio.playGeneratorCrankTick(this.holdProgress);
           }
         },
         () => {
-          this.callbacks.onPickupDelta('generator', { kind: 'restore_generator', playerName: this.localPlayerName });
+          this.audio.playMetalGateSlam3D({ x: -1.4, y: 0.4, z: -8.2 });
+          this.callbacks.onPickupDelta('basement_grate', { kind: 'complete_basement_grate', playerName: this.localPlayerName });
         }
       );
+    } else if (nearest.kind === 'generator' && !this.progress.generatorRestored && partsReady) {
+      if (this.progress.totalPlayers >= 2) {
+        this.setLocalHoldStation('gen_crank');
+        const valveHeld = this.isStationHeld('fuel_valve');
+        if (valveHeld) {
+          this.generatorHoldProgress = Math.min(1, this.generatorHoldProgress + dt / 5.5);
+          this.holdLabel = 'Valve & Crank synced! Starting Generator...';
+          this.crankTickAcc += dt;
+          if (this.crankTickAcc >= 0.34) {
+            this.crankTickAcc = 0;
+            this.audio.playGeneratorCrankTick(this.generatorHoldProgress);
+          }
+          if (this.generatorHoldProgress >= 1) {
+            this.generatorHoldProgress = 0;
+            this.setLocalHoldStation(null);
+            this.callbacks.onPickupDelta('generator', { kind: 'restore_generator', playerName: this.localPlayerName });
+          }
+        } else {
+          this.generatorHoldProgress = Math.max(0, this.generatorHoldProgress - dt * 0.14);
+          this.holdLabel = 'Need teammate holding Fuel Valve beside generator!';
+        }
+        this.holdProgress = this.generatorHoldProgress;
+      } else {
+        this.setLocalHoldStation(null);
+        advanceHold(
+          'gen',
+          'Pull-starting diesel generator...',
+          2.6,
+          () => {
+            this.crankTickAcc += dt;
+            if (this.crankTickAcc >= 0.34) {
+              this.crankTickAcc = 0;
+              this.audio.playGeneratorCrankTick(this.holdProgress);
+            }
+          },
+          () => {
+            this.callbacks.onPickupDelta('generator', { kind: 'restore_generator', playerName: this.localPlayerName });
+          }
+        );
+      }
     } else if (
       nearest.kind === 'balete_altar' &&
       this.progress.act === 3 &&
       this.progress.ritualStepsDone < 3 &&
-      this.progress.incenseCollected.length >= 3 &&
+      this.progress.incenseCollected.length >= this.progress.requiredIncense &&
       (!this.progress.hasFakeAmulet || this.progress.discardedFakeAmulet)
     ) {
-      advanceHold('brazier', `Reciting Oracion (${this.progress.ritualStepsDone + 1}/3)...`, 1.6, undefined, () => {
-        this.audio.playPickup('amulet');
-        this.cameraShake = 0.25;
-        this.callbacks.onWorldAction({ kind: 'advance_ritual', useFake: false, playerName: this.localPlayerName });
-      });
+      if (this.progress.totalPlayers >= 2) {
+        this.setLocalHoldStation('brazier_circle');
+        this.brazierHoldProgress = Math.min(1, this.brazierHoldProgress + dt / 10.0); // 3 steps x 10s = 30s co-op holdout!
+        this.holdLabel = `Holding Balete Ritual Circle (${this.progress.ritualStepsDone + 1}/3)...`;
+        this.holdProgress = this.brazierHoldProgress;
+        if (this.brazierHoldProgress >= 1) {
+          this.brazierHoldProgress = 0;
+          this.audio.playPickup('amulet');
+          this.cameraShake = 0.28;
+          this.callbacks.onWorldAction({ kind: 'advance_ritual', useFake: false, playerName: this.localPlayerName });
+        }
+      } else {
+        this.setLocalHoldStation(null);
+        advanceHold('brazier', `Reciting Oracion (${this.progress.ritualStepsDone + 1}/3)...`, 3.2, undefined, () => {
+          this.audio.playPickup('amulet');
+          this.cameraShake = 0.25;
+          this.callbacks.onWorldAction({ kind: 'advance_ritual', useFake: false, playerName: this.localPlayerName });
+        });
+      }
     } else {
-      this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+      this.holdProgress = 0;
+      this.holdLabel = null;
+      this.holdTargetId = null;
+      this.setLocalHoldStation(null);
     }
+  }
+
+  private isStationHeld(station: CoopHoldStation): boolean {
+    let held = false;
+    this.coopHolds.forEach((s) => {
+      if (s === station) held = true;
+    });
+    return held;
+  }
+
+  private countActiveSeals(): number {
+    let count = 0;
+    if (this.isStationHeld('plate_dining')) count += 1;
+    if (this.isStationHeld('plate_sala')) count += 1;
+    if (this.isStationHeld('plate_upper')) count += 1;
+    return count;
   }
 
   // =========================================================================
@@ -2762,18 +3248,50 @@ export class SceneManager {
       this.grassInstMesh.rotation.z = Math.sin(this.elapsed * 1.15) * 0.015;
     }
 
-    // Dawn blend & permanent lights intensity modulation (NO light add/remove!)
+    // Drifting ground mist sheets & glowing brass floor seals / Balete ritual circle
+    this.mistSheets.forEach((sheet, idx) => {
+      sheet.position.x += Math.sin(this.elapsed * 0.14 + idx * 1.3) * 0.16 * dt;
+      sheet.position.z += Math.cos(this.elapsed * 0.11 + idx * 0.9) * 0.12 * dt;
+    });
+    (['plate_dining', 'plate_sala', 'plate_upper'] as CoopHoldStation[]).forEach((sid) => {
+      const mesh = this.sealMeshes[sid];
+      if (!mesh) return;
+      const active = this.isStationHeld(sid) || Boolean(this.progress?.stairSealsUnlocked);
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = active ? 1.15 : 0.35 + Math.sin(this.elapsed * 2.5) * 0.1;
+      mat.emissive.setHex(this.progress?.stairSealsUnlocked ? 0x065f46 : active ? 0xd97706 : 0x5c3a0a);
+    });
+    if (this.brazierCircleMesh) {
+      const mat = this.brazierCircleMesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = this.isStationHeld('brazier_circle')
+        ? 0.55 + Math.sin(this.elapsed * 5) * 0.15
+        : 0.18 + Math.sin(this.elapsed * 1.8) * 0.05;
+    }
+
+    // Smooth chapter-based FogExp2 transitions (rainy road -> amber house -> crimson blackout -> golden dawn)
     const targetDawn = this.progress?.dawnBreaking ? 1 : 0;
     this.dawnBlend = THREE.MathUtils.damp(this.dawnBlend, targetDawn, 0.65, dt);
     if (this.scene.fog instanceof THREE.FogExp2 && this.scene.background instanceof THREE.Color) {
-      this.scene.fog.color.lerpColors(_nightFogColor, _dawnFogColor, this.dawnBlend);
+      if (this.progress?.houseBlackout && !this.progress.dawnBreaking) {
+        _targetFogColor.copy(_blackoutFogColor);
+      } else if (this.currentFloor === 'ground' || this.currentFloor === 'upper') {
+        _targetFogColor.copy(_houseFogColor);
+      } else {
+        _targetFogColor.copy(_nightFogColor);
+      }
+      _targetFogColor.lerp(_dawnFogColor, this.dawnBlend);
+      this.scene.fog.color.lerp(_targetFogColor, Math.min(1, dt * 1.4));
       this.scene.background.copy(this.scene.fog.color);
-      this.scene.fog.density = THREE.MathUtils.lerp(0.036, 0.02, this.dawnBlend);
+      this.scene.fog.density = THREE.MathUtils.lerp(
+        this.progress?.houseBlackout ? 0.044 : 0.035,
+        0.02,
+        this.dawnBlend
+      );
     }
     this.hemiLight.color.lerpColors(_nightHemiSky, _dawnHemiSky, this.dawnBlend);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.48, 0.85, this.dawnBlend);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.56, 0.88, this.dawnBlend);
     this.moonLight.color.lerpColors(_nightMoon, _dawnSun, this.dawnBlend);
-    this.moonLight.intensity = THREE.MathUtils.lerp(0.62, 1.1, this.dawnBlend);
+    this.moonLight.intensity = THREE.MathUtils.lerp(0.68, 1.15, this.dawnBlend);
 
     const blackout = Boolean(this.progress?.houseBlackout);
     const hasPower = Boolean(this.progress?.generatorRestored);
@@ -2854,7 +3372,14 @@ export class SceneManager {
         this.footstepAcc += dt * (sprinting ? 2.8 : this.isCrouching ? 1.2 : 1.9);
         if (this.footstepAcc >= 1) {
           this.footstepAcc = 0;
-          this.audio.playFootstep(indoors, sprinting, this.isCrouching);
+          const surface: 'asphalt' | 'wood' | 'bamboo' | 'grass' = indoors
+            ? 'wood'
+            : inTallGrass
+              ? 'grass'
+              : this.playerPos.z < -30 && this.playerPos.z > -59
+                ? 'bamboo'
+                : 'asphalt';
+          this.audio.playFootstep(indoors, sprinting, this.isCrouching, surface);
         }
       }
     }
@@ -2916,6 +3441,8 @@ export class SceneManager {
     this.camera.rotation.z = this.cameraRoll;
 
     _camDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    // Sync Web Audio 3D AudioListener to player's live camera position & orientation
+    this.audio.updateListener(this.camera.position, _camDir, this.camera.up);
 
     if (this.upstairsElenaSilhouette.visible && indoors) this.upstairsElenaSilhouette.visible = false;
     if (!this.rockingChairTriggered && this.flashlightOn && this.currentFloor === 'upper') {
@@ -2962,6 +3489,72 @@ export class SceneManager {
       }
     }
 
+    const playerCount = this.progress?.totalPlayers ?? 1;
+    const dualThreatActive = playerCount >= 6 && (this.progress?.act ?? 1) >= 2;
+    const chapelHoldoutActive = Boolean(this.progress?.chapelHoldoutActive);
+
+    // Authoritative Chapel Bell Holdout timer (45s co-op, 18s solo)
+    if (this.isAuthoritative && this.progress?.chapelHoldoutActive) {
+      this.progress.chapelHoldoutRemaining = Math.max(0, this.progress.chapelHoldoutRemaining - dt);
+      this.chapelHoldoutBellAcc += dt;
+      if (this.chapelHoldoutBellAcc >= 4.2) {
+        this.chapelHoldoutBellAcc = 0;
+        this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
+      }
+      if (this.progress.chapelHoldoutRemaining <= 0) {
+        this.callbacks.onWorldAction({ kind: 'complete_chapel_holdout' });
+      }
+    }
+
+    // Authoritative Brass Floor Seals simultaneous check (Ch. 3)
+    if (
+      this.isAuthoritative &&
+      this.progress &&
+      !this.progress.stairSealsUnlocked &&
+      this.countActiveSeals() >= this.progress.requiredSeals
+    ) {
+      this.callbacks.onWorldAction({ kind: 'unlock_stair_seals', playerName: this.localPlayerName });
+    }
+
+    // Host-authoritative Isolation tracking (>22m from nearest alive teammate!)
+    let isolatedPos: THREE.Vector3 | null = null;
+    if (this.isAuthoritative && now - this.lastIsolationCheck > 800) {
+      this.lastIsolationCheck = now;
+      const isolatedIds: string[] = [];
+      if (this.remoteAvatars.size > 0) {
+        let nearestToLocal = Infinity;
+        this.remoteAvatars.forEach((av) => {
+          if (!av.state.alive) return;
+          nearestToLocal = Math.min(
+            nearestToLocal,
+            Math.hypot(av.group.position.x - this.playerPos.x, av.group.position.z - this.playerPos.z)
+          );
+        });
+        if (nearestToLocal > 22 && !this.downed) isolatedIds.push(this.localPlayerId);
+
+        this.remoteAvatars.forEach((av) => {
+          if (!av.state.alive) return;
+          let minD = Math.hypot(av.group.position.x - this.playerPos.x, av.group.position.z - this.playerPos.z);
+          this.remoteAvatars.forEach((other) => {
+            if (other.state.id === av.state.id || !other.state.alive) return;
+            minD = Math.min(minD, Math.hypot(av.group.position.x - other.group.position.x, av.group.position.z - other.group.position.z));
+          });
+          if (minD > 22) isolatedIds.push(av.state.id);
+        });
+      }
+      this.isIsolated = isolatedIds.includes(this.localPlayerId);
+      this.callbacks.onIsolationChanged?.(isolatedIds);
+    }
+    if (this.progress?.isolatedPlayerIds?.length) {
+      const targetId = this.progress.isolatedPlayerIds[0];
+      if (targetId === this.localPlayerId) {
+        isolatedPos = this.playerPos;
+      } else {
+        const av = this.remoteAvatars.get(targetId);
+        if (av) isolatedPos = _isolatedPosTmp.copy(av.group.position);
+      }
+    }
+
     const playerVisible = !this.isHiding && !inTallGrass && !this.downed;
     let closestEntityDist = 999;
     let silenceCue = false;
@@ -2972,7 +3565,7 @@ export class SceneManager {
         elapsed: this.elapsed,
         playerPos: this.playerPos,
         playerVisible,
-        playerNoiseLevel: noiseLevel,
+        playerNoiseLevel: noiseLevel * (this.isIsolated ? 1.3 : 1.0),
         playerStaringAtKaperosa: gazeTerror,
         act: this.progress?.act ?? 1,
         stage: this.progress?.stage ?? 'ch1_bridge',
@@ -2980,17 +3573,21 @@ export class SceneManager {
         dawnBreaking: Boolean(this.progress?.dawnBreaking),
         ritualStepsDone: this.progress?.ritualStepsDone ?? 0,
         isAuthoritative: this.isAuthoritative,
+        playerCount,
+        isolatedPlayerPos: isolatedPos,
+        dualThreatActive,
+        chapelHoldoutActive,
         isBlocked: (x, z, y) => this.collidesAtForEntity(x, z, y),
         onInvestigateStart: (e) => {
           const d = Math.hypot(e.group.position.x - this.playerPos.x, e.group.position.z - this.playerPos.z);
-          if (d < 22) {
-            this.audio.playEntityWhisper(e.type, Math.max(0.35, 1 - d / 24));
+          if (d < 26) {
+            this.audio.playEntityWhisper3D(e.type, e.group.position, Math.max(0.35, 1 - d / 28));
             this.callbacks.onEntityWhisper(getEntityWhisperSubtitle(e.type, 'investigate'));
           }
         },
         onChaseStart: (e) => {
           this.audio.playChaseStinger();
-          this.audio.playEntityWhisper(e.type, 0.9);
+          this.audio.playEntityWhisper3D(e.type, e.group.position, 0.95);
           this.callbacks.onEntityWhisper(getEntityWhisperSubtitle(e.type, 'chase'));
         },
         onPlayerCaught: (e) => {
@@ -2998,12 +3595,16 @@ export class SceneManager {
           this.triggerJumpscare(e.type);
         },
         onTikbalangHoofStep: (worldPos) => {
-          const dx = worldPos.x - this.playerPos.x;
-          const dz = worldPos.z - this.playerPos.z;
-          const d = Math.hypot(dx, dz);
-          if (d < 28) {
-            const pan = THREE.MathUtils.clamp((dx * _right.x + dz * _right.z) / Math.max(1.5, d), -1, 1);
-            this.audio.playSpatialHoofbeat(pan, Math.max(0.12, 1 - d / 28) * 0.85);
+          const d = Math.hypot(worldPos.x - this.playerPos.x, worldPos.z - this.playerPos.z);
+          if (d < 32) {
+            this.audio.playSpatialHoofbeat3D(worldPos, Math.max(0.18, 1 - d / 32) * 0.95);
+          }
+        },
+        onEntityFootstep: (e, worldPos) => {
+          if (e.type !== 'kaperosa') return;
+          const d = Math.hypot(worldPos.x - this.playerPos.x, worldPos.z - this.playerPos.z);
+          if (d < 22) {
+            this.audio.playEntityFootstep3D(worldPos, Math.max(0.14, 1 - d / 22));
           }
         },
         onTikbalangSilenceCue: (active) => {
@@ -3013,8 +3614,11 @@ export class SceneManager {
       if (!ent.active) continue;
       const dist = Math.hypot(ent.group.position.x - this.playerPos.x, ent.group.position.z - this.playerPos.z);
       if (dist < closestEntityDist) closestEntityDist = dist;
-      if (ent.type === 'manananggal' && dist < 22 && Math.sin(this.elapsed * 3.4) > 0.96) {
-        this.audio.playWingbeat(Math.max(0.22, 1 - dist / 22));
+      if (ent.type === 'manananggal' && dist < 26 && Math.sin(this.elapsed * 3.4) > 0.96) {
+        this.audio.playManananggalSweep3D(
+          { x: ent.group.position.x, y: ent.group.position.y + 3.2, z: ent.group.position.z },
+          Math.max(0.28, 1 - dist / 26)
+        );
       }
     }
     this.deadSilenceActive = silenceCue;
@@ -3035,12 +3639,15 @@ export class SceneManager {
     }
 
     // Gradual sanity drain ONLY while staring directly at Elena (8–12%/sec) + steady +2%/sec regen when safe
+    // Isolated strays (>22m from teammates) suffer gentle extra sanity tension!
     const nearTeammate = this.hasTeammateWithin(6.0);
     const dangerLevel = Math.max(0, Math.min(1, 1 - (closestEntityDist - 2) / 14));
     if (gazeTerror > 0.14) {
       const drainRate = 8 + gazeTerror * 4; // strictly 8–12%/sec!
       this.sanity = Math.max(0, this.sanity - drainRate * dt);
       this.cameraShake = Math.max(this.cameraShake, gazeTerror * 0.12);
+    } else if (this.isIsolated) {
+      this.sanity = Math.max(0, this.sanity - 1.1 * dt);
     } else if ((this.flashlightOn || nearTeammate) && dangerLevel < 0.35) {
       this.sanity = Math.min(100, this.sanity + (nearTeammate ? 2.6 : 2.0) * dt);
     }
@@ -3086,17 +3693,29 @@ export class SceneManager {
       });
     });
 
-    // Waiting Shed AM Radio proximity (ballad audible near shed!)
+    // Waiting Shed AM Radio & amber streetlamp electric hum proximity
     const radioDist = Math.hypot(this.playerPos.x - this.radioPos.x, this.playerPos.z - this.radioPos.z);
     const radioProximity = Math.max(0, 1 - radioDist / 16);
+    const lampDist = Math.min(
+      Math.hypot(this.playerPos.x + 4.5, this.playerPos.z - 48.0),
+      Math.hypot(this.playerPos.x, this.playerPos.z - 29.0)
+    );
+    const lampProximity = Math.max(0, 1 - lampDist / 12);
+    const audioZone: 'exterior' | 'interior' | 'balete' = indoors
+      ? 'interior'
+      : this.playerPos.z < -58
+        ? 'balete'
+        : 'exterior';
 
     this.audio.update({
       dt,
       indoors,
+      zone: audioZone,
       dangerLevel,
       gazeTerror,
       sanity: this.sanity,
       radioProximity,
+      lampProximity,
       deadSilence: this.deadSilenceActive,
     });
 
@@ -3163,6 +3782,12 @@ export class SceneManager {
         crimsonFlash: this.crimsonFlash,
         downed: this.downed,
         grabsRemaining: this.grabsRemaining,
+        isIsolated: this.isIsolated,
+        dualThreatActive,
+        activeHoldStation: this.localHoldStation,
+        generatorHoldProgress: this.generatorHoldProgress,
+        brazierHoldProgress: this.brazierHoldProgress,
+        activeSealsCount: this.countActiveSeals(),
         screenMarkers: this.computeScreenMarkers(),
       });
     }
@@ -3277,17 +3902,38 @@ export class SceneManager {
     if (nearest.kind === 'crank_fuse' && !this.progress.chapelKeyFound) {
       return { prompt: 'Locked Tool Shed', subtext: 'Requires Chapel Key (light all 3 Chapel candles)' };
     }
-    if (nearest.kind === 'generator' && (!this.progress.fuelCanFound || !this.progress.crankFuseFound)) {
-      return { prompt: 'Gate Generator Unpowered', subtext: 'Find Fuel Can (Dry Well) & Crank/Fuse (Tool Shed)' };
+    if (nearest.kind === 'generator' && (!this.progress.fuelCanFound || !this.progress.crankFuseFound || this.progress.extraPartsFound.length < this.progress.requiredParts)) {
+      return {
+        prompt: 'Gate Generator Unpowered',
+        subtext:
+          this.progress.requiredParts > 0
+            ? `Requires Fuel Can, Crank/Fuse & ${this.progress.requiredParts - this.progress.extraPartsFound.length} more Relay Fuse(s)`
+            : 'Find Fuel Can (Dry Well) & Crank/Fuse (Tool Shed)',
+      };
     }
-    if (nearest.kind === 'stair_gate' && !this.progress.brassCrestFound) {
-      return { prompt: 'Grand Staircase Locked', subtext: 'Requires Brass Crest from Servant’s Pantry' };
+    if (nearest.kind === 'stair_gate' && (!this.progress.brassCrestFound || (this.progress.totalPlayers >= 2 && !this.progress.stairSealsUnlocked))) {
+      return {
+        prompt: 'Grand Staircase Locked',
+        subtext: !this.progress.stairSealsUnlocked && this.progress.totalPlayers >= 2
+          ? `Activate ${this.progress.requiredSeals} brass floor seals together first`
+          : 'Requires Brass Crest from Servant’s Pantry',
+      };
     }
-    if (nearest.kind === 'altar' && this.progress.amuletsCollected.length < 3) {
-      return { prompt: `Oracion Altar (${this.progress.amuletsCollected.length}/3 Brass Amulets)`, subtext: 'Gather Sun, Crescent Moon & Crossed Key amulets' };
+    if (nearest.kind === 'altar' && (!this.progress.basementGrateCranked || this.progress.amuletsCollected.length < 3)) {
+      return {
+        prompt: !this.progress.basementGrateCranked
+          ? 'Cellar Iron Grate Sealed'
+          : `Oracion Altar (${this.progress.amuletsCollected.length}/3 Brass Amulets)`,
+        subtext: !this.progress.basementGrateCranked
+          ? 'Hold [E] on the Basement Grate Crank first'
+          : 'Gather Sun, Crescent Moon & Crossed Key amulets',
+      };
     }
-    if (nearest.kind === 'balete_altar' && this.progress.incenseCollected.length < 3) {
-      return { prompt: `Cleansing Brazier (${this.progress.incenseCollected.length}/3 Incense)`, subtext: 'Collect all 3 Blessed Incense Sticks inside the Bamboo Maze' };
+    if (nearest.kind === 'balete_altar' && this.progress.incenseCollected.length < this.progress.requiredIncense) {
+      return {
+        prompt: `Cleansing Brazier (${this.progress.incenseCollected.length}/${this.progress.requiredIncense} Incense)`,
+        subtext: `Collect all ${this.progress.requiredIncense} Blessed Incense Sticks inside the Bamboo Maze`,
+      };
     }
     if (nearest.kind === 'elena_grave' && this.progress.sampaguitaCollected.length < 3) {
       return { prompt: `Elena’s Grave (${this.progress.sampaguitaCollected.length}/3 Sampaguita)`, subtext: 'Chapel pew, Kitchen sill, Master Bedroom window' };

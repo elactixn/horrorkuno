@@ -18,6 +18,7 @@ export class AudioEngine {
   private tinnitusOsc: OscillatorNode | null = null;
   private tinnitusGain: GainNode | null = null;
   private radioGain: GainNode | null = null;
+  private humGain: GainNode | null = null;
 
   // Pre-warmed reusable AudioBuffers (zero allocation at runtime!)
   private noiseBuffer: AudioBuffer | null = null;
@@ -30,6 +31,8 @@ export class AudioEngine {
   private hoofbeatBuffer: AudioBuffer | null = null;
   private chainSnapBuffer: AudioBuffer | null = null;
   private frogCroakBuffer: AudioBuffer | null = null;
+  private clockTickBuffer: AudioBuffer | null = null;
+  private gateSlamBuffer: AudioBuffer | null = null;
 
   private muted = false;
   private volume = 0.72;
@@ -40,6 +43,7 @@ export class AudioEngine {
   private frogAcc = 0;
   private thunderAcc = 0;
   private critterAcc = 0;
+  private clockAcc = 0;
   private radioNoteAcc = 0;
   private radioNoteIdx = 0;
 
@@ -152,6 +156,28 @@ export class AudioEngine {
       const mod = Math.sin(2 * Math.PI * 28 * t) > 0 ? 1 : 0.25;
       fData[i] = Math.sin(2 * Math.PI * 245 * t) * mod * env * 0.14;
     }
+
+    // 8. Interior antique grandfather clock tick buffer
+    const clLen = Math.floor(sr * 0.06);
+    this.clockTickBuffer = ctx.createBuffer(1, clLen, sr);
+    const clData = this.clockTickBuffer.getChannelData(0);
+    for (let i = 0; i < clLen; i++) {
+      const t = i / sr;
+      clData[i] = Math.sin(2 * Math.PI * 820 * t) * Math.exp(-t * 95) * 0.18;
+    }
+
+    // 9. Heavy metallic iron gate slam buffer
+    const gsLen = Math.floor(sr * 0.65);
+    this.gateSlamBuffer = ctx.createBuffer(1, gsLen, sr);
+    const gsData = this.gateSlamBuffer.getChannelData(0);
+    for (let i = 0; i < gsLen; i++) {
+      const t = i / sr;
+      const clang =
+        Math.sin(2 * Math.PI * 88 * t) * Math.exp(-t * 6) * 0.5 +
+        Math.sin(2 * Math.PI * 310 * t) * Math.exp(-t * 14) * 0.25 +
+        (Math.random() * 2 - 1) * Math.exp(-t * 18) * 0.45;
+      gsData[i] = clang * 0.65;
+    }
   }
 
   private bakeToneSequence(
@@ -240,6 +266,55 @@ export class AudioEngine {
       src.connect(this.masterGain);
     }
     src.start();
+  }
+
+  /**
+   * Sync Web Audio 3D AudioListener directly to the player's camera position & facing vectors.
+   */
+  public updateListener(
+    pos: { x: number; y: number; z: number },
+    forward: { x: number; y: number; z: number },
+    up: { x: number; y: number; z: number }
+  ): void {
+    if (!this.ctx || !this.initialized) return;
+    const l = this.ctx.listener;
+    const now = this.ctx.currentTime;
+    if (l.positionX) {
+      l.positionX.setTargetAtTime(pos.x, now, 0.02);
+      l.positionY.setTargetAtTime(pos.y, now, 0.02);
+      l.positionZ.setTargetAtTime(pos.z, now, 0.02);
+      l.forwardX.setTargetAtTime(forward.x, now, 0.02);
+      l.forwardY.setTargetAtTime(forward.y, now, 0.02);
+      l.forwardZ.setTargetAtTime(forward.z, now, 0.02);
+      l.upX.setTargetAtTime(up.x, now, 0.02);
+      l.upY.setTargetAtTime(up.y, now, 0.02);
+      l.upZ.setTargetAtTime(up.z, now, 0.02);
+    } else if (typeof l.setPosition === 'function') {
+      l.setPosition(pos.x, pos.y, pos.z);
+      l.setOrientation(forward.x, forward.y, forward.z, up.x, up.y, up.z);
+    }
+  }
+
+  private createSpatialPanner(
+    pos: { x: number; y: number; z: number },
+    refDistance = 3.0,
+    maxDistance = 36.0
+  ): PannerNode | null {
+    if (!this.ctx || typeof this.ctx.createPanner !== 'function') return null;
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = refDistance;
+    panner.maxDistance = maxDistance;
+    panner.rolloffFactor = 1.35;
+    if (panner.positionX) {
+      panner.positionX.value = pos.x;
+      panner.positionY.value = pos.y;
+      panner.positionZ.value = pos.z;
+    } else if (typeof panner.setPosition === 'function') {
+      panner.setPosition(pos.x, pos.y, pos.z);
+    }
+    return panner;
   }
 
   public setMuted(muted: boolean): void {
@@ -346,6 +421,20 @@ export class AudioEngine {
     rBand.connect(this.radioGain);
     this.radioGain.connect(this.ambientGain);
     radioStatic.start();
+
+    // Subtle 60Hz provincial streetlight electric hum (faded near plaza/waiting shed bulbs)
+    const humOsc = this.ctx.createOscillator();
+    humOsc.type = 'sawtooth';
+    humOsc.frequency.value = 60;
+    const humLp = this.ctx.createBiquadFilter();
+    humLp.type = 'lowpass';
+    humLp.frequency.value = 140;
+    this.humGain = this.ctx.createGain();
+    this.humGain.gain.value = 0;
+    humOsc.connect(humLp);
+    humLp.connect(this.humGain);
+    this.humGain.connect(this.ambientGain);
+    humOsc.start();
   }
 
   private setupTinnitusChannel(): void {
@@ -365,27 +454,34 @@ export class AudioEngine {
   public update(params: {
     dt: number;
     indoors: boolean;
+    zone?: 'exterior' | 'interior' | 'balete';
     dangerLevel: number;
     gazeTerror: number;
     sanity: number;
     radioProximity?: number; // 0..1 near Waiting Shed radio
+    lampProximity?: number; // 0..1 near amber streetlamps
     deadSilence?: boolean; // Tikbalang 1.5s eerie pre-lunge silence
   }): void {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-
+    const zone = params.zone ?? (params.indoors ? 'interior' : 'exterior');
     const silenceMul = params.deadSilence ? 0.08 : 1.0;
 
     if (this.rainGain) {
-      const targetRain = (params.indoors ? 0.055 : 0.18) * silenceMul;
-      this.rainGain.gain.setTargetAtTime(targetRain, now, 0.22);
+      const targetRain = (zone === 'interior' ? 0.048 : zone === 'balete' ? 0.14 : 0.2) * silenceMul;
+      this.rainGain.gain.setTargetAtTime(targetRain, now, 0.28);
     }
     if (this.windGain) {
-      this.windGain.gain.setTargetAtTime((params.indoors ? 0.09 : 0.2) * silenceMul, now, 0.22);
+      const targetWind = (zone === 'balete' ? 0.34 : zone === 'interior' ? 0.075 : 0.19) * silenceMul;
+      this.windGain.gain.setTargetAtTime(targetWind, now, 0.28);
+    }
+    if (this.humGain) {
+      this.humGain.gain.setTargetAtTime((params.lampProximity ?? 0) * 0.045 * silenceMul, now, 0.18);
     }
     if (this.droneFilter) {
-      const targetCutoff = 95 + params.dangerLevel * 290 + (1 - params.sanity / 100) * 120;
-      this.droneFilter.frequency.setTargetAtTime(targetCutoff, now, 0.15);
+      const zoneBase = zone === 'balete' ? 145 : zone === 'interior' ? 105 : 90;
+      const targetCutoff = zoneBase + params.dangerLevel * 290 + (1 - params.sanity / 100) * 120;
+      this.droneFilter.frequency.setTargetAtTime(targetCutoff, now, 0.18);
     }
 
     if (this.tinnitusGain && this.tinnitusOsc) {
@@ -408,18 +504,18 @@ export class AudioEngine {
       }
     }
 
-    // Dynamic heartbeat
+    // Dynamic proximity-reactive heartbeat
     const stress = Math.max(params.dangerLevel, Math.max(0, (68 - params.sanity) / 68));
     if (stress > 0.18 && !params.deadSilence) {
-      const bpm = 58 + stress * 88;
+      const bpm = 58 + stress * 92;
       this.heartbeatAcc += params.dt;
       if (this.heartbeatAcc >= 60 / bpm) {
         this.heartbeatAcc = 0;
-        this.playHeartbeat(0.18 + stress * 0.55);
+        this.playHeartbeat(0.18 + stress * 0.56);
       }
     }
 
-    if (!params.indoors && !params.deadSilence) {
+    if (zone !== 'interior' && !params.deadSilence) {
       this.bambooAcc += params.dt;
       if (this.bambooAcc > 4.8 + Math.random() * 5.2) {
         this.bambooAcc = 0;
@@ -435,11 +531,17 @@ export class AudioEngine {
         this.critterAcc = 0;
         this.playDistantHowlOrRooster(Math.random() < 0.55);
       }
-    } else if (params.indoors && !params.deadSilence) {
+    } else if (zone === 'interior' && !params.deadSilence) {
       this.creakAcc += params.dt;
       if (this.creakAcc > 5.8 + Math.random() * 6.5) {
         this.creakAcc = 0;
         this.playFloorCreak(0.15);
+      }
+      // Slow distant antique grandfather clock tick inside Bahay na Bato
+      this.clockAcc += params.dt;
+      if (this.clockAcc >= 1.15) {
+        this.clockAcc = 0;
+        this.playBufferFast(this.clockTickBuffer, 0.24, 0.35);
       }
     }
 
@@ -447,7 +549,7 @@ export class AudioEngine {
       this.thunderAcc += params.dt;
       if (this.thunderAcc > 22 + Math.random() * 26) {
         this.thunderAcc = 0;
-        this.playDistantThunder(params.indoors ? 0.35 : 0.65);
+        this.playDistantThunder(zone === 'interior' ? 0.35 : 0.65);
       }
     }
   }
@@ -668,26 +770,192 @@ export class AudioEngine {
     mod.stop(now + 1.55);
   }
 
-  public playFootstep(indoors: boolean, sprinting: boolean, crouching: boolean): void {
+  public playFootstep(
+    indoors: boolean,
+    sprinting: boolean,
+    crouching: boolean,
+    surface?: 'asphalt' | 'wood' | 'bamboo' | 'grass'
+  ): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const gainScale = crouching ? 0.08 : sprinting ? 0.3 : 0.17;
+    const kind = surface ?? (indoors ? 'wood' : 'asphalt');
+    const gainScale = crouching ? 0.08 : sprinting ? 0.32 : 0.17;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = indoors ? 260 + Math.random() * 140 : 620 + Math.random() * 320;
-    filter.Q.value = indoors ? 2.4 : 1.1;
+    if (kind === 'wood') {
+      filter.frequency.value = 240 + Math.random() * 130;
+      filter.Q.value = 2.6;
+    } else if (kind === 'bamboo') {
+      filter.frequency.value = 540 + Math.random() * 220;
+      filter.Q.value = 3.2;
+    } else if (kind === 'grass') {
+      filter.frequency.value = 1150 + Math.random() * 380;
+      filter.Q.value = 0.85;
+    } else {
+      // Wet asphalt splashy tap
+      filter.frequency.value = 780 + Math.random() * 340;
+      filter.Q.value = 1.1;
+    }
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(gainScale, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + (indoors ? 0.11 : 0.085));
+    g.gain.exponentialRampToValueAtTime(0.001, now + (kind === 'wood' ? 0.115 : 0.085));
     src.connect(filter);
     filter.connect(g);
     g.connect(this.masterGain);
     src.start(now, Math.random() * 1.5, 0.13);
-    if (indoors && Math.random() < 0.2 && !crouching) {
-      this.playFloorCreak(0.08);
+    if (kind === 'wood' && Math.random() < 0.22 && !crouching) {
+      this.playFloorCreak(0.085);
+    } else if (kind === 'bamboo' && Math.random() < 0.18 && !crouching) {
+      this.playBambooClack(0.075);
     }
+  }
+
+  public playMetalGateSlam3D(pos: { x: number; y: number; z: number }): void {
+    if (!this.ctx || !this.masterGain || !this.gateSlamBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.gateSlamBuffer;
+    const panner = this.createSpatialPanner(pos, 5, 42);
+    if (panner) {
+      src.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      src.connect(this.masterGain);
+    }
+    src.start();
+  }
+
+  public playSpatialHoofbeat3D(pos: { x: number; y: number; z: number }, intensity = 0.85): void {
+    if (!this.ctx || !this.masterGain || !this.hoofbeatBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.hoofbeatBuffer;
+    const g = this.ctx.createGain();
+    g.gain.value = Math.max(0.15, Math.min(1.0, intensity));
+    src.connect(g);
+    const panner = this.createSpatialPanner(pos, 3.5, 34);
+    if (panner) {
+      g.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      g.connect(this.masterGain);
+    }
+    src.start();
+  }
+
+  public playEntityFootstep3D(pos: { x: number; y: number; z: number }, intensity = 0.45): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 280 + Math.random() * 140;
+    bp.Q.value = 2.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.08, intensity * 0.42), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    src.connect(bp);
+    bp.connect(g);
+    const panner = this.createSpatialPanner(pos, 2.2, 24);
+    if (panner) {
+      g.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      g.connect(this.masterGain);
+    }
+    src.start(now, Math.random() * 1.4, 0.18);
+  }
+
+  public playEntityWhisper3D(
+    entity: EntityType,
+    pos: { x: number; y: number; z: number },
+    intensity = 0.72
+  ): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const panner = this.createSpatialPanner(pos, 2.5, 28);
+    if (!panner) {
+      this.playEntityWhisper(entity, intensity);
+      return;
+    }
+    panner.connect(this.masterGain);
+    const baseCut = entity === 'kaperosa' ? 920 : entity === 'manananggal' ? 1150 : 620;
+    [0, 0.3, 0.65].forEach((offset, i) => {
+      if (!this.ctx || !this.noiseBuffer) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(baseCut * 0.7, now + offset);
+      lp.frequency.exponentialRampToValueAtTime(baseCut * 1.35, now + offset + 0.15);
+      lp.frequency.exponentialRampToValueAtTime(baseCut * 0.48, now + offset + 0.35);
+      lp.Q.value = 3.8;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(intensity * (i === 1 ? 0.58 : 0.44), now + offset + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.38);
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(panner);
+      src.start(now + offset, Math.random() * 1.5, 0.4);
+    });
+  }
+
+  public playManananggalSweep3D(pos: { x: number; y: number; z: number }, intensity = 0.85): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(190, now);
+    lp.frequency.exponentialRampToValueAtTime(680, now + 0.14);
+    lp.frequency.exponentialRampToValueAtTime(130, now + 0.42);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(intensity * 0.62, now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    src.connect(lp);
+    lp.connect(g);
+    const panner = this.createSpatialPanner(pos, 4.0, 38);
+    if (panner) {
+      g.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      g.connect(this.masterGain);
+    }
+    src.start(now, Math.random() * 1.4, 0.48);
+  }
+
+  public playChapelBell3D(pos: { x: number; y: number; z: number }): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const panner = this.createSpatialPanner(pos, 6.0, 62);
+    if (!panner) {
+      this.playChapelBell();
+      return;
+    }
+    panner.connect(this.masterGain);
+    const partials = [
+      { freq: 196, gain: 0.42, decay: 3.4 },
+      { freq: 392, gain: 0.24, decay: 2.6 },
+      { freq: 472, gain: 0.18, decay: 2.2 },
+    ];
+    partials.forEach((p) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.freq, now);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(p.gain, now + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, now + p.decay);
+      osc.connect(g);
+      g.connect(panner);
+      osc.start(now);
+      osc.stop(now + p.decay + 0.05);
+    });
   }
 
   public playFloorCreak(gainLevel = 0.15): void {

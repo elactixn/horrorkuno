@@ -160,6 +160,20 @@ export interface WorldProgressState {
   ritualPoisoned: boolean;
   dawnBreaking: boolean;
 
+  // Anti-speedrun co-op scaling (5–8 players)
+  requiredParts: number; // Extra generator fuses/parts (0 for 1-3p, 2 for 4-5p, 4 for 6-8p)
+  extraPartsFound: string[];
+  requiredIncense: number; // 3 for 1-3p, 4 for 4-5p, 5 for 6-8p
+  requiredSeals: number; // 1 solo, 2 for 2-5p, 3 for 6-8p
+  stairSealsUnlocked: boolean;
+  chapelHoldoutActive: boolean;
+  chapelHoldoutRemaining: number; // 45s co-op (20s solo)
+  basementGrateCranked: boolean;
+  basementGrateProgress: number; // 0..1
+  decoyItemsFound: string[];
+  brazierHoldProgress: number; // 0..1 (30s co-op simultaneous ritual circle)
+  isolatedPlayerIds: string[];
+
   // Shared collectibles & status
   sampaguitaCollected: string[]; // 3 hidden garlands for Ending 6
   diariesRead: string[];
@@ -197,8 +211,22 @@ export interface HudSnapshot {
   crimsonFlash: number; // 0..1
   downed: boolean;
   grabsRemaining: number;
+  isIsolated?: boolean;
+  dualThreatActive?: boolean;
+  activeHoldStation?: CoopHoldStation | null;
+  generatorHoldProgress?: number;
+  brazierHoldProgress?: number;
+  activeSealsCount?: number;
   screenMarkers: ScreenMarker[];
 }
+
+export type CoopHoldStation =
+  | 'fuel_valve'
+  | 'gen_crank'
+  | 'plate_dining'
+  | 'plate_sala'
+  | 'plate_upper'
+  | 'brazier_circle';
 
 export interface ScreenMarker {
   id: string;
@@ -235,6 +263,8 @@ export type NetMessage =
   | { type: 'dialogue_event'; event: StorySubtitleEvent }
   | { type: 'player_downed'; playerId: string; playerName: string }
   | { type: 'player_revived'; targetPlayerId: string; reviverName: string }
+  | { type: 'coop_hold_state'; playerId: string; station: CoopHoldStation | null }
+  | { type: 'isolation_update'; isolatedPlayerIds: string[] }
   | { type: 'trigger_ending'; endingId: EndingId; sacrificeName?: string };
 
 export type WorldActionPayload =
@@ -245,14 +275,19 @@ export type WorldActionPayload =
   | { kind: 'collect_outpost_key'; playerName: string }
   | { kind: 'collect_matchbox'; playerName: string }
   | { kind: 'light_chapel_candle'; candleId: string; playerName: string }
+  | { kind: 'complete_chapel_holdout' }
   | { kind: 'lower_well_bucket'; playerName: string }
   | { kind: 'collect_fuel_can'; playerName: string }
   | { kind: 'collect_crank_fuse'; playerName: string }
+  | { kind: 'collect_extra_part'; partId: string; playerName: string }
+  | { kind: 'inspect_decoy'; decoyId: string; playerName: string }
   | { kind: 'restore_generator'; playerName: string }
   | { kind: 'collect_brass_crest'; playerName: string }
+  | { kind: 'unlock_stair_seals'; playerName: string }
   | { kind: 'unlock_stair_gate'; playerName: string }
   | { kind: 'solve_study_plaque'; playerName: string }
   | { kind: 'unlock_trapdoor'; playerName: string }
+  | { kind: 'complete_basement_grate'; playerName: string }
   | { kind: 'collect_amulet'; amuletId: string; isFake: boolean; playerName: string }
   | { kind: 'unlock_altar'; playerName: string }
   | { kind: 'collect_scroll'; playerName: string }

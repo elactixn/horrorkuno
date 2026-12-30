@@ -20,11 +20,16 @@ export interface EntityUpdateContext {
   dawnBreaking: boolean;
   ritualStepsDone: number;
   isAuthoritative: boolean;
+  playerCount?: number;
+  isolatedPlayerPos?: THREE.Vector3 | null;
+  dualThreatActive?: boolean;
+  chapelHoldoutActive?: boolean;
   isBlocked?: (x: number, z: number, y: number) => boolean;
   onInvestigateStart: (entity: FolkloreEntity) => void;
   onChaseStart: (entity: FolkloreEntity) => void;
   onPlayerCaught: (entity: FolkloreEntity) => void;
   onTikbalangHoofStep?: (worldPos: THREE.Vector3) => void;
+  onEntityFootstep?: (entity: FolkloreEntity, worldPos: THREE.Vector3) => void;
   onTikbalangSilenceCue?: (active: boolean) => void;
 }
 
@@ -67,6 +72,7 @@ export class FolkloreEntity {
   // Tikbalang signature sound-hunt scare: hoofbeats pan -> 1.5s dead silence -> lunge ahead
   private silenceLungeTimer = 0;
   private silenceLungeCooldown = 0;
+  private stepAudioAcc = 0;
 
   constructor(id: string, type: EntityType, waypoints: THREE.Vector3[]) {
     this.id = id;
@@ -152,16 +158,19 @@ export class FolkloreEntity {
   }
 
   public update(ctx: EntityUpdateContext): void {
+    const dualThreat = Boolean(ctx.dualThreatActive);
     if (ctx.dawnBreaking) {
       this.active = false;
     } else if (this.type === 'kaperosa') {
-      this.active = ctx.act === 2;
+      // Elena stays active throughout Act II, or pressures the Chapel during the 45s Bell Holdout!
+      this.active = ctx.act === 2 || Boolean(ctx.chapelHoldoutActive);
     } else if (this.type === 'manananggal') {
-      this.active = ctx.act === 3 && ctx.houseBlackout;
+      // 6–8 players trigger Dual-Threat Pressure: Manananggal stalks exterior windows in Act II too!
+      this.active = (ctx.act === 3 && ctx.houseBlackout) || (dualThreat && ctx.act === 2);
     } else {
       this.active =
         ctx.act === 3 &&
-        (ctx.stage === 'ch7_maze' || ctx.stage === 'ch8_balete' || ctx.playerPos.z < -30);
+        (ctx.stage === 'ch7_maze' || ctx.stage === 'ch8_balete' || ctx.playerPos.z < -30 || dualThreat);
     }
 
     this.group.visible = this.active;
@@ -211,12 +220,31 @@ export class FolkloreEntity {
           ? () => ctx.onTikbalangHoofStep?.(this.group.position)
           : undefined,
     });
+
+    if (this.type === 'kaperosa' && this.currentSpeed > 0.6 && ctx.onEntityFootstep) {
+      this.stepAudioAcc += ctx.dt * (this.behavior === 'chase' ? 2.4 : 1.25);
+      if (this.stepAudioAcc >= 1) {
+        this.stepAudioAcc = 0;
+        ctx.onEntityFootstep(this, this.group.position);
+      }
+    }
   }
 
   private updateAI(ctx: EntityUpdateContext): void {
+    const playerCount = ctx.playerCount ?? 1;
+    const speedScale = playerCount >= 6 ? 1.28 : playerCount >= 3 ? 1.18 : 1.0;
+    const hearScale = playerCount >= 6 ? 1.45 : playerCount >= 3 ? 1.3 : 1.0;
+    const hitCooldown = playerCount >= 6 ? 5.0 : playerCount >= 3 ? 6.5 : 8.0;
+
+    // Isolation targeting: strays >22m from teammates pull monster priority!
+    const targetRefPos = ctx.isolatedPlayerPos ?? ctx.playerPos;
     const distToPlayer = Math.hypot(
       this.group.position.x - ctx.playerPos.x,
       this.group.position.z - ctx.playerPos.z
+    );
+    const distToTarget = Math.hypot(
+      this.group.position.x - targetRefPos.x,
+      this.group.position.z - targetRefPos.z
     );
 
     const playerIndoors =
@@ -228,10 +256,10 @@ export class FolkloreEntity {
 
     const canEngagePlayer =
       this.type === 'kaperosa'
-        ? playerIndoors && ctx.playerVisible && sameFloor
+        ? (playerIndoors || Boolean(ctx.chapelHoldoutActive)) && ctx.playerVisible && (sameFloor || Boolean(ctx.chapelHoldoutActive))
         : this.type === 'manananggal'
-          ? !playerIndoors && ctx.playerVisible && ctx.playerPos.z <= -13 && ctx.playerPos.z > -34
-          : !playerIndoors && ctx.playerVisible && ctx.playerPos.z < -31;
+          ? !playerIndoors && ctx.playerVisible && (ctx.playerPos.z <= -13 || Boolean(ctx.dualThreatActive))
+          : !playerIndoors && ctx.playerVisible && (ctx.playerPos.z < -31 || Boolean(ctx.dualThreatActive));
 
     const ritualAggro = ctx.act === 3 ? ctx.ritualStepsDone * 1.6 : 0;
 
@@ -315,15 +343,16 @@ export class FolkloreEntity {
       return;
     }
 
+    const isolationBoost = ctx.isolatedPlayerPos ? 4.5 : 0;
     const sightRange =
-      this.type === 'kaperosa'
+      (this.type === 'kaperosa'
         ? 9.5 + ctx.playerStaringAtKaperosa * 3.5
         : this.type === 'manananggal'
           ? 12.5
-          : 7.5 + ritualAggro;
+          : 7.5 + ritualAggro) + isolationBoost;
 
     const hearRange =
-      this.type === 'tikbalang'
+      (this.type === 'tikbalang'
         ? ctx.playerNoiseLevel > 0.75
           ? 22 + ritualAggro
           : ctx.playerNoiseLevel > 0.3
@@ -333,12 +362,12 @@ export class FolkloreEntity {
           ? 13.5
           : ctx.playerNoiseLevel > 0.3
             ? 6.5
-            : 2.2;
+            : 2.2) * hearScale + isolationBoost;
 
-    if (this.catchCooldown <= 0 && canEngagePlayer) {
+    if (this.catchCooldown <= 0 && (canEngagePlayer || (ctx.isolatedPlayerPos && distToTarget < 18))) {
       const gazePull =
         this.type === 'kaperosa' && ctx.playerStaringAtKaperosa > 0.35 && distToPlayer <= 11;
-      if (distToPlayer < sightRange || gazePull) {
+      if ((canEngagePlayer && distToPlayer < sightRange) || gazePull) {
         if (this.behavior !== 'chase') {
           this.behavior = 'chase';
           this.pauseTimer = 0;
@@ -346,13 +375,13 @@ export class FolkloreEntity {
         }
         this.chaseTimer = this.type === 'tikbalang' ? 7.2 : 5.8;
         this.investigateTarget = ctx.playerPos.clone();
-      } else if (distToPlayer < hearRange && this.behavior !== 'chase') {
+      } else if (distToTarget < hearRange && this.behavior !== 'chase') {
         if (this.behavior !== 'investigate') {
           this.behavior = 'investigate';
-          this.pauseTimer = 0.6;
+          this.pauseTimer = playerCount >= 3 ? 0.25 : 0.6;
           ctx.onInvestigateStart(this);
         }
-        this.investigateTarget = ctx.playerPos.clone();
+        this.investigateTarget = targetRefPos.clone();
         this.investigateTimer = 5.4;
       }
     } else if (!canEngagePlayer && this.behavior === 'chase') {
@@ -363,7 +392,7 @@ export class FolkloreEntity {
       }
     }
 
-    // Dynamic unpredictable pauses at doorways/waypoints
+    // Dynamic unpredictable pauses at doorways/waypoints (shorter for 3-8 player squads)
     if (this.pauseTimer > 0 && this.behavior !== 'chase') {
       this.pauseTimer -= ctx.dt;
       this.velocity.lerp(_desiredVel.set(0, 0, 0), Math.min(1, ctx.dt * 5.0));
@@ -374,19 +403,21 @@ export class FolkloreEntity {
     }
 
     let target = this.waypoints[this.waypointIndex] ?? this.group.position;
-    let speed = this.type === 'kaperosa' ? 1.8 : this.type === 'manananggal' ? 3.5 : 2.25;
+    let speed =
+      (this.type === 'kaperosa' ? 1.8 : this.type === 'manananggal' ? 3.5 : 2.25) * speedScale;
 
     if (this.behavior === 'chase') {
       target = canEngagePlayer ? ctx.playerPos : this.investigateTarget ?? target;
       const gazeBoost = this.type === 'kaperosa' ? ctx.playerStaringAtKaperosa * 0.9 : 0;
       speed =
-        (this.type === 'kaperosa' ? 3.25 + gazeBoost : this.type === 'manananggal' ? 4.45 : 4.2) +
-        (ctx.act === 3 ? ctx.ritualStepsDone * 0.16 : 0);
+        ((this.type === 'kaperosa' ? 3.25 + gazeBoost : this.type === 'manananggal' ? 4.45 : 4.2) +
+          (ctx.act === 3 ? ctx.ritualStepsDone * 0.16 : 0)) *
+        Math.min(1.18, speedScale);
       this.chaseTimer -= ctx.dt;
       if (this.chaseTimer <= 0) this.behavior = 'patrol';
     } else if (this.behavior === 'investigate' && this.investigateTarget) {
       target = this.investigateTarget;
-      speed = this.type === 'kaperosa' ? 2.25 : this.type === 'tikbalang' ? 2.95 : 3.4;
+      speed = (this.type === 'kaperosa' ? 2.25 : this.type === 'tikbalang' ? 2.95 : 3.4) * speedScale;
       this.investigateTimer -= ctx.dt;
       if (
         this.investigateTimer <= 0 ||
@@ -394,7 +425,7 @@ export class FolkloreEntity {
       ) {
         this.behavior = 'patrol';
         this.investigateTarget = null;
-        this.pauseTimer = 1.4 + Math.random() * 1.4; // eavesdrop pause before moving on
+        this.pauseTimer = (playerCount >= 6 ? 0.65 : 1.4) + Math.random() * 1.1;
       }
     } else {
       const targetFloorDist =
@@ -405,9 +436,8 @@ export class FolkloreEntity {
       ) {
         this.waypointIndex = (this.waypointIndex + 1) % this.waypoints.length;
         target = this.waypoints[this.waypointIndex];
-        // Short unpredictable doorway pause (~35% chance)
-        if (Math.random() < 0.35) {
-          this.pauseTimer = 1.1 + Math.random() * 1.8;
+        if (Math.random() < (playerCount >= 6 ? 0.18 : 0.35)) {
+          this.pauseTimer = 1.1 + Math.random() * 1.6;
         }
       }
     }
@@ -422,7 +452,7 @@ export class FolkloreEntity {
     // Physical contact attack ONLY when closing to <= 1.6m!
     const catchRadius = 1.6;
     if (this.catchCooldown <= 0 && canEngagePlayer && distToPlayer <= catchRadius) {
-      this.catchCooldown = 8.0; // Fair 8-second invulnerability & retreat window
+      this.catchCooldown = hitCooldown; // 8s solo/duo, 6.5s 3-5p, 5s 6-8p!
       this.attackPoseTimer = 1.25;
       this.behavior = 'stunned';
       this.velocity.set(0, 0, 0);

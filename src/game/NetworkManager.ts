@@ -1,5 +1,6 @@
 import Peer, { type DataConnection } from 'peerjs';
 import type {
+  CoopHoldStation,
   EndingId,
   EntitySyncState,
   NetMessage,
@@ -45,6 +46,8 @@ export interface NetworkCallbacks {
   onPingReceived: (ping: PingMarker) => void;
   onDialogueEvent: (event: StorySubtitleEvent) => void;
   onLocalRevived: (reviverName: string) => void;
+  onCoopHoldChanged?: (playerId: string, station: CoopHoldStation | null) => void;
+  onIsolationUpdate?: (isolatedPlayerIds: string[]) => void;
   onEndingTriggered: (endingId: EndingId, sacrificeName?: string) => void;
 }
 
@@ -383,6 +386,12 @@ export class NetworkManager {
         }
         break;
       }
+
+      case 'coop_hold_state': {
+        this.callbacks.onCoopHoldChanged?.(msg.playerId, msg.station);
+        this.broadcastToClients(msg, senderId);
+        break;
+      }
     }
   }
 
@@ -432,6 +441,15 @@ export class NetworkManager {
         if (msg.targetPlayerId === this.localPlayerId) {
           this.callbacks.onLocalRevived(msg.reviverName);
         }
+        break;
+
+      case 'coop_hold_state':
+        this.callbacks.onCoopHoldChanged?.(msg.playerId, msg.station);
+        break;
+
+      case 'isolation_update':
+        this.progress = { ...this.progress, isolatedPlayerIds: msg.isolatedPlayerIds };
+        this.callbacks.onIsolationUpdate?.(msg.isolatedPlayerIds);
         break;
 
       case 'trigger_ending':
@@ -545,6 +563,28 @@ export class NetworkManager {
       this.callbacks.onWorldSync(this.progress);
     } else if (this.mode === 'client' && this.hostConn?.open) {
       this.hostConn.send(msg);
+    }
+  }
+
+  public sendCoopHoldState(station: CoopHoldStation | null): void {
+    const msg: NetMessage = {
+      type: 'coop_hold_state',
+      playerId: this.localPlayerId,
+      station,
+    };
+    this.callbacks.onCoopHoldChanged?.(this.localPlayerId, station);
+    if (this.mode === 'host') {
+      this.broadcastToClients(msg);
+    } else if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send(msg);
+    }
+  }
+
+  public broadcastIsolation(isolatedPlayerIds: string[]): void {
+    if (this.mode === 'client') return;
+    this.progress = { ...this.progress, isolatedPlayerIds };
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'isolation_update', isolatedPlayerIds });
     }
   }
 
