@@ -76,7 +76,7 @@ export const STORY_NOTES: DiaryEntry[] = [
     tagalog:
       'Si Elena ang ate ko. Siya ay komadrona sa ilog—pinagtiwalaan niya ang tatlong ama ng San Isidro. Itinali nila siya sa mga ugat ng Balete upang ialay sa Matanda sa Punso at iligtas ang kanilang mga lupain sa baha ng 1924. Animnapung taon lang ang kasunduan. Ngayong gabi, tapos na ang utang nila.',
     english:
-      'Elena was my older sister — a gentle barrio midwife who trusted the three patriarchs of San Isidro. Don Aurelio Cruz, Alcalde Vicente Mendoza, and Captain Tomás Bautista held her beneath the Balete roots until the flood receded, sealing a 60-year pact with the Matanda sa Punso that spared only their estates. Tonight the pact expires. Look away when she glides close — staring drags you under water with her.',
+      'Elena was my older sister — a gentle barrio midwife who trusted the three patriarchs of San Isidro. After the 1924 flood swallowed the lower barrio, Don Aurelio raised his white clapboard house directly over the mass grave — keeping the untouched banquet table below and her torn veil upstairs as silence money. Tonight the sixty-year pact expires. Drop your gaze when she glides close — the iron kaldero on the stove is still warm.',
   },
   {
     id: 'note_diary_3',
@@ -102,7 +102,7 @@ export const STORY_NOTES: DiaryEntry[] = [
     tagalog:
       'Kami ay sumusumpa na babayaran ng aming dugo ang bawat 60 taon — 1 - 9 - 2 - 4 ang susi ng silong. Kinuha ng tatlong agimat (Araw ni Aurelio, Buwan ni Vicente, Susi ni Tomás) ang buhay ni Elena Santos kapalit ng tuyong lupa. Sinuman ang magbunyag sa pangalan ng babae ay siya nang magbabayad.',
     english:
-      'Three fading wax seals pressed beside one brittle signature line: "We bind our estates and bloodlines for sixty dry harvests. Lock the cellar under the year of our bargain: 1 - 9 - 2 - 4. Aurelio’s Sun, Vicente’s Moon, and Tomás’s Key bought the silence of Elena Santos. Should her true name ever be spoken over white sampaguita, or our three brass relics burned, the river takes back San Isidro."',
+      'Three fading wax seals pressed beside one brittle ledger line — kept directly above the 1924 mass grave beneath the house foundations: "We bind our estates and bloodlines for sixty dry harvests. Lock the cellar under the year of our bargain: 1 - 9 - 2 - 4. Aurelio’s Sun, Vicente’s Moon, and Tomás’s Key bought the silence of Elena Santos. Should her true name ever be spoken over white sampaguita, or our three brass relics burned, the river takes back San Isidro."',
   },
   {
     id: 'note_ritual_scroll',
@@ -148,9 +148,9 @@ export function getActTitleBanner(act: StoryAct): StorySubtitleEvent {
         id: nextSubId('act3'),
         speaker: 'Narrator',
         actNumber: 3,
-        actSubtitle: 'ACT III — THE 1924 MEMORY SHIFT',
-        tagalogText: 'Bahay ni Don Aurelio Cruz · 1924',
-        text: 'The zaguan carriage doors slam shut. Restore the founding portrait’s three crests — each one drags the house sixty years back into warm candlelight.',
+        actSubtitle: 'ACT III — THE WHITE HOUSE (1924)',
+        tagalogText: 'Bahay na Puti · Itinayo sa Ibabaw ng 1924',
+        text: 'The house was built over the flood mass grave. Upstairs, Elena’s interrupted wedding night still waits behind locked clapboard walls.',
         style: 'act_banner',
         durationMs: 7800,
       };

@@ -8,6 +8,7 @@ import {
   saveUnlockedEnding,
 } from './game/StoryState';
 import type {
+  CutsceneId,
   DiaryEntry,
   EndingId,
   GamePhase,
@@ -93,7 +94,6 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [paused, setPaused] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
-  const [voiceMuted, setVoiceMuted] = useState<boolean>(false);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(false);
   const [voiceToast, setVoiceToast] = useState<string | null>(null);
   const [volume, setVolume] = useState<number>(0.72);
@@ -107,7 +107,6 @@ export default function App() {
   const subtitleTimerRef = useRef<number | null>(null);
   const whisperTimerRef = useRef<number | null>(null);
   const voiceToastTimerRef = useRef<number | null>(null);
-  const lastSpokenIdRef = useRef<string>('');
   const handleToggleVoiceRef = useRef<() => void>(() => {});
 
   const pushSubtitle = useCallback((event: StorySubtitleEvent) => {
@@ -135,48 +134,6 @@ export default function App() {
       setVoiceToast(null);
       voiceToastTimerRef.current = null;
     }, 4200);
-  }, []);
-
-  const speakSubtitleEvent = useCallback((event: StorySubtitleEvent) => {
-    if (!event.text.trim() || lastSpokenIdRef.current === event.id) return;
-    const speaker = event.speaker.toLowerCase();
-    if (speaker.includes('unstuck')) return;
-
-    let profile:
-      | 'mang_ernesto'
-      | 'aling_pilar'
-      | 'lola_soling'
-      | 'radio'
-      | 'whisper'
-      | 'well_cry'
-      | 'narrator'
-      | null = null;
-    let spokenText = event.text;
-    let cancelPrevious = true;
-
-    if (speaker.includes('ernesto')) {
-      profile = 'mang_ernesto';
-    } else if (speaker.includes('pilar')) {
-      profile = 'aling_pilar';
-    } else if (speaker.includes('lola') || speaker.includes('soling')) {
-      profile = 'lola_soling';
-    } else if (speaker.includes('radio')) {
-      profile = 'radio';
-    } else if (speaker.includes('well')) {
-      profile = 'well_cry';
-    } else if (event.style === 'whisper') {
-      profile = 'whisper';
-      cancelPrevious = false;
-    } else if (event.style === 'act_banner') {
-      profile = 'narrator';
-      spokenText = event.actSubtitle ? `${event.actSubtitle}. ${event.text}` : event.text;
-    } else if (event.style === 'character') {
-      profile = 'narrator';
-    }
-
-    if (!profile) return;
-    lastSpokenIdRef.current = event.id;
-    audioRef.current?.speakCharacterLine(profile, spokenText, { cancelPrevious });
   }, []);
 
   const handlePlayerNameChange = useCallback((name: string) => {
@@ -248,7 +205,6 @@ export default function App() {
       },
       onDialogueEvent: (event) => {
         pushSubtitle(event);
-        speakSubtitleEvent(event);
       },
       onEndingTriggered: (endingId, sacName) => {
         const updated = saveUnlockedEnding(endingId);
@@ -257,7 +213,6 @@ export default function App() {
         setSacrificeName(sacName);
         setActiveSubtitle(null);
         setActiveWhisper(null);
-        audioRef.current?.stopSpeech();
         setPaused(false);
         setPhase('ending');
         sceneRef.current?.stopSession();
@@ -292,11 +247,14 @@ export default function App() {
       onChapelComplete: () => {
         sceneRef.current?.stopChapelBellLocal();
       },
+      onCutsceneStart: (id: CutsceneId) => {
+        sceneRef.current?.playCutsceneLocal(id);
+      },
+      onCutsceneSkip: () => {
+        sceneRef.current?.skipCutsceneLocal();
+      },
       onNpcDialogueReceived: (payload) => {
         audioRef.current?.playNpcVoiceCue(payload.npcId);
-        audioRef.current?.speakCharacterLine(payload.npcId, payload.responseText, {
-          cancelPrevious: true,
-        });
         const npcName = NPC_DEFINITIONS[payload.npcId].name;
         pushSubtitle({
           id: `npc-${payload.questionId}-${Date.now()}`,
@@ -332,11 +290,10 @@ export default function App() {
       },
       onStorySubtitle: (event) => {
         pushSubtitle(event);
-        speakSubtitleEvent(event);
       },
       onEntityWhisper: (event) => {
         pushWhisper(event);
-        speakSubtitleEvent(event);
+        audioRef.current?.playWhisperBreath((Math.random() - 0.5) * 1.3, 0.085);
       },
       onLocalDowned: () => {
         networkRef.current?.reportLocalDowned();
@@ -368,6 +325,12 @@ export default function App() {
       onChapelComplete: () => {
         networkRef.current?.sendChapelComplete();
       },
+      onCutsceneStart: (id: CutsceneId) => {
+        networkRef.current?.broadcastCutsceneStart(id);
+      },
+      onCutsceneSkip: (id: CutsceneId) => {
+        networkRef.current?.sendCutsceneSkip(id);
+      },
       onSanityCollapsed: () => {
         if (networkRef.current?.mode === 'client') {
           networkRef.current.reportLocalDowned();
@@ -388,14 +351,7 @@ export default function App() {
     });
     sceneRef.current = scene;
 
-    const unlockOnce = () => {
-      audioRef.current?.unlockSpeechSynthesis();
-      window.removeEventListener('pointerdown', unlockOnce);
-    };
-    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
-
     return () => {
-      window.removeEventListener('pointerdown', unlockOnce);
       if (subtitleTimerRef.current) window.clearTimeout(subtitleTimerRef.current);
       if (whisperTimerRef.current) window.clearTimeout(whisperTimerRef.current);
       if (voiceToastTimerRef.current) window.clearTimeout(voiceToastTimerRef.current);
@@ -403,22 +359,13 @@ export default function App() {
       scene.dispose();
       audio.dispose();
     };
-  }, [pushSubtitle, pushWhisper, speakSubtitleEvent]);
+  }, [pushSubtitle, pushWhisper]);
 
   const handleToggleMute = useCallback(() => {
     audioRef.current?.init();
     setMuted((prev) => {
       const next = !prev;
       audioRef.current?.setMuted(next);
-      return next;
-    });
-  }, []);
-
-  const handleToggleVoiceMuted = useCallback(() => {
-    audioRef.current?.init();
-    setVoiceMuted((prev) => {
-      const next = !prev;
-      audioRef.current?.setVoiceMuted(next);
       return next;
     });
   }, []);
@@ -505,7 +452,6 @@ export default function App() {
   const handleLeaveGame = useCallback(() => {
     sceneRef.current?.stopSession();
     networkRef.current?.disconnect();
-    audioRef.current?.stopSpeech();
     setVoiceEnabled(false);
     setPaused(false);
     setStatusText('');
@@ -619,8 +565,6 @@ export default function App() {
           onCloseNpcModal={handleCloseNpcModal}
           onAskNpcQuestion={handleAskNpcQuestion}
           onToggleMute={handleToggleMute}
-          voiceMuted={voiceMuted}
-          onToggleVoiceMuted={handleToggleVoiceMuted}
           onVolumeChange={handleVolumeChange}
           onSensitivityChange={handleSensitivityChange}
           onLeaveGame={handleLeaveGame}
@@ -628,6 +572,7 @@ export default function App() {
           voiceToast={voiceToast}
           onToggleVoice={handleToggleVoice}
           onDialClick={() => audioRef.current?.playDialClick()}
+          onSkipCutscene={() => sceneRef.current?.requestSkipCutscene()}
         />
       )}
 

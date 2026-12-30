@@ -36,6 +36,15 @@ export interface GameTextureSet {
   outpostSign: THREE.CanvasTexture;
   newspaperPage: THREE.CanvasTexture;
   porcelainTile: THREE.CanvasTexture;
+  whiteClapboard: THREE.CanvasTexture;
+  whiteClapboardBump: THREE.CanvasTexture;
+  checkerMarble: THREE.CanvasTexture;
+  checkerMarbleBump: THREE.CanvasTexture;
+  wainscotingWood: THREE.CanvasTexture;
+  wainscotingWoodBump: THREE.CanvasTexture;
+  persianRug: THREE.CanvasTexture;
+  victorianBooks: THREE.CanvasTexture;
+  shutteredWindowDark: THREE.CanvasTexture;
 }
 
 function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -778,6 +787,231 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
   }
   const porcelainTile = finalizeTexture(ptC, 4, 4, aniso);
 
+  // 27. Laperal White House Weathered Horizontal Clapboard Siding (albedo + bump)
+  const [clapC, clpCtx] = makeCanvas(512, 512);
+  const [clapBC, clpbCtx] = makeCanvas(512, 512);
+  clpCtx.fillStyle = '#c8c4ba';
+  clpCtx.fillRect(0, 0, 512, 512);
+  clpbCtx.fillStyle = '#909090';
+  clpbCtx.fillRect(0, 0, 512, 512);
+  const boardH = 32;
+  for (let row = 0; row < 16; row++) {
+    const y = row * boardH;
+    const dampFade = row / 15;
+    const g = clpCtx.createLinearGradient(0, y, 0, y + boardH);
+    const rTop = Math.round(200 - dampFade * 36 + (Math.random() - 0.5) * 14);
+    const gTop = Math.round(196 - dampFade * 38 + (Math.random() - 0.5) * 14);
+    const bTop = Math.round(186 - dampFade * 42 + (Math.random() - 0.5) * 14);
+    g.addColorStop(0, `rgb(${rTop},${gTop},${bTop})`);
+    g.addColorStop(0.75, `rgb(${rTop - 22},${gTop - 24},${bTop - 28})`);
+    g.addColorStop(1, '#4e4a41');
+    clpCtx.fillStyle = g;
+    clpCtx.fillRect(0, y, 512, boardH);
+    // Peeling damp paint & horizontal seam shadow
+    clpCtx.fillStyle = '#2d2a24';
+    clpCtx.fillRect(0, y + boardH - 3, 512, 3);
+    // Vertical butt joint
+    const jx = ((row * 173 + 90) % 440) + 32;
+    clpCtx.fillStyle = 'rgba(42,38,32,0.55)';
+    clpCtx.fillRect(jx, y, 2, boardH);
+    // Bump gradient for overlapping clapboard bevel
+    const bg = clpbCtx.createLinearGradient(0, y, 0, y + boardH);
+    bg.addColorStop(0, '#5a5a5a');
+    bg.addColorStop(0.88, '#e8e8e8');
+    bg.addColorStop(1, '#202020');
+    clpbCtx.fillStyle = bg;
+    clpbCtx.fillRect(0, y, 512, boardH);
+  }
+  // Vertical rain & moss mildew streaks
+  for (let i = 0; i < 65; i++) {
+    const sx = Math.random() * 512;
+    const sy = Math.random() * 340;
+    const sg = clpCtx.createLinearGradient(sx, sy, sx, sy + 140 + Math.random() * 140);
+    sg.addColorStop(0, i % 3 === 0 ? 'rgba(54, 62, 46, 0.24)' : 'rgba(78, 72, 62, 0.28)');
+    sg.addColorStop(1, 'rgba(78, 72, 62, 0)');
+    clpCtx.fillStyle = sg;
+    clpCtx.fillRect(sx, sy, 6 + Math.random() * 22, 180 + Math.random() * 140);
+  }
+  for (let i = 0; i < 950; i++) {
+    clpCtx.fillStyle = Math.random() > 0.5 ? 'rgba(40,38,34,0.12)' : 'rgba(235,230,220,0.09)';
+    clpCtx.fillRect(Math.random() * 512, Math.random() * 512, 3, 2);
+  }
+  const whiteClapboard = finalizeTexture(clapC, 3, 2, aniso);
+  const whiteClapboardBump = finalizeTexture(clapBC, 3, 2, aniso, true);
+
+  // 28. Aged Checkered Black-and-Ivory Grand Foyer Marble Floor (albedo + bump)
+  const [mrbC, mrbCtx] = makeCanvas(512, 512);
+  const [mrbBC, mrbbCtx] = makeCanvas(512, 512);
+  const sq = 128;
+  for (let tx = 0; tx < 4; tx++) {
+    for (let ty = 0; ty < 4; ty++) {
+      const dark = (tx + ty) % 2 === 0;
+      const ox = tx * sq;
+      const oy = ty * sq;
+      mrbCtx.fillStyle = dark ? '#1a1b1d' : '#c6bca6';
+      mrbCtx.fillRect(ox + 2, oy + 2, sq - 4, sq - 4);
+      // Subtle marble veining
+      for (let v = 0; v < 5; v++) {
+        mrbCtx.strokeStyle = dark ? 'rgba(140,136,126,0.16)' : 'rgba(84,78,68,0.18)';
+        mrbCtx.lineWidth = 1.5 + Math.random() * 2;
+        mrbCtx.beginPath();
+        let vx = ox + Math.random() * sq;
+        let vy = oy + Math.random() * sq;
+        mrbCtx.moveTo(vx, vy);
+        for (let s = 0; s < 3; s++) {
+          vx += (Math.random() - 0.5) * 44;
+          vy += (Math.random() - 0.5) * 44;
+          mrbCtx.lineTo(Math.max(ox + 3, Math.min(ox + sq - 3, vx)), Math.max(oy + 3, Math.min(oy + sq - 3, vy)));
+        }
+        mrbCtx.stroke();
+      }
+      // Scuffs & grout seams
+      mrbCtx.strokeStyle = '#0c0c0b';
+      mrbCtx.lineWidth = 4;
+      mrbCtx.strokeRect(ox, oy, sq, sq);
+      mrbbCtx.fillStyle = '#d8d8d8';
+      mrbbCtx.fillRect(ox + 3, oy + 3, sq - 6, sq - 6);
+      mrbbCtx.strokeStyle = '#202020';
+      mrbbCtx.lineWidth = 6;
+      mrbbCtx.strokeRect(ox, oy, sq, sq);
+    }
+  }
+  const checkerMarble = finalizeTexture(mrbC, 4, 4, aniso);
+  const checkerMarbleBump = finalizeTexture(mrbBC, 4, 4, aniso, true);
+
+  // 29. Fluted Dark Narra Wainscoting Wall Paneling (albedo + bump)
+  const [wsC, wsCtx] = makeCanvas(256, 256);
+  const [wsBC, wsbCtx] = makeCanvas(256, 256);
+  wsCtx.fillStyle = '#281810';
+  wsCtx.fillRect(0, 0, 256, 256);
+  wsbCtx.fillStyle = '#606060';
+  wsbCtx.fillRect(0, 0, 256, 256);
+  // Top chair rail & bottom baseboard
+  wsCtx.fillStyle = '#170d08';
+  wsCtx.fillRect(0, 0, 256, 22);
+  wsCtx.fillRect(0, 224, 256, 32);
+  wsbCtx.fillStyle = '#e0e0e0';
+  wsbCtx.fillRect(0, 0, 256, 20);
+  wsbCtx.fillRect(0, 226, 256, 30);
+  for (let p = 0; p < 4; p++) {
+    const px = p * 64;
+    wsCtx.fillStyle = '#331f14';
+    wsCtx.fillRect(px + 8, 36, 48, 174);
+    wsCtx.strokeStyle = '#120905';
+    wsCtx.lineWidth = 4;
+    wsCtx.strokeRect(px + 8, 36, 48, 174);
+    wsCtx.strokeStyle = '#4a3122';
+    wsCtx.lineWidth = 2;
+    wsCtx.strokeRect(px + 14, 42, 36, 162);
+    wsbCtx.fillStyle = '#b4b4b4';
+    wsbCtx.fillRect(px + 12, 40, 40, 166);
+    wsbCtx.strokeStyle = '#242424';
+    wsbCtx.lineWidth = 5;
+    wsbCtx.strokeRect(px + 8, 36, 48, 174);
+  }
+  const wainscotingWood = finalizeTexture(wsC, 3, 1, aniso);
+  const wainscotingWoodBump = finalizeTexture(wsBC, 3, 1, aniso, true);
+
+  // 30. Faded Victorian-Crimson Persian Area Rug
+  const [rugC, rgCtx] = makeCanvas(512, 384);
+  rgCtx.fillStyle = '#4c1816';
+  rgCtx.fillRect(0, 0, 512, 384);
+  rgCtx.strokeStyle = '#9a7740';
+  rgCtx.lineWidth = 14;
+  rgCtx.strokeRect(18, 18, 476, 348);
+  rgCtx.strokeStyle = '#2a1612';
+  rgCtx.lineWidth = 6;
+  rgCtx.strokeRect(36, 36, 440, 312);
+  rgCtx.strokeStyle = '#7e5a34';
+  rgCtx.lineWidth = 4;
+  rgCtx.strokeRect(52, 52, 408, 280);
+  // Central faded medallion
+  rgCtx.fillStyle = '#23202a';
+  rgCtx.beginPath();
+  rgCtx.moveTo(256, 98);
+  rgCtx.lineTo(366, 192);
+  rgCtx.lineTo(256, 286);
+  rgCtx.lineTo(146, 192);
+  rgCtx.closePath();
+  rgCtx.fill();
+  rgCtx.strokeStyle = '#b08b4f';
+  rgCtx.lineWidth = 4;
+  rgCtx.stroke();
+  rgCtx.fillStyle = '#6c261f';
+  rgCtx.beginPath();
+  rgCtx.arc(256, 192, 40, 0, Math.PI * 2);
+  rgCtx.fill();
+  for (let i = 0; i < 900; i++) {
+    rgCtx.fillStyle = Math.random() > 0.5 ? 'rgba(0,0,0,0.2)' : 'rgba(200,180,140,0.06)';
+    rgCtx.fillRect(Math.random() * 512, Math.random() * 384, 3, 2);
+  }
+  const persianRug = finalizeTexture(rugC, 1, 1, aniso);
+  persianRug.wrapS = THREE.ClampToEdgeWrapping;
+  persianRug.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 31. Floor-to-Ceiling Victorian Leather Bookshelf Spines
+  const [bkC, bkCtx] = makeCanvas(256, 512);
+  bkCtx.fillStyle = '#18100a';
+  bkCtx.fillRect(0, 0, 256, 512);
+  const spineColors = ['#4a1b18', '#1e2c38', '#2a3420', '#4f3a1c', '#3c222a', '#2b2420', '#5a2e1a'];
+  for (let shelf = 0; shelf < 6; shelf++) {
+    const sy = shelf * 84;
+    bkCtx.fillStyle = '#2d1c12';
+    bkCtx.fillRect(0, sy + 72, 256, 12);
+    let bx = 6;
+    while (bx < 242) {
+      const bw = 9 + Math.floor(Math.random() * 14);
+      const bh = 46 + Math.floor(Math.random() * 22);
+      const col = spineColors[Math.floor(Math.random() * spineColors.length)];
+      bkCtx.save();
+      const tilt = Math.random() < 0.16 ? (Math.random() - 0.5) * 0.16 : 0;
+      bkCtx.translate(bx + bw / 2, sy + 72);
+      bkCtx.rotate(tilt);
+      bkCtx.fillStyle = col;
+      bkCtx.fillRect(-bw / 2, -bh, bw - 1, bh);
+      // Gilt title bands
+      bkCtx.fillStyle = 'rgba(205, 168, 92, 0.45)';
+      bkCtx.fillRect(-bw / 2 + 1, -bh + 8, bw - 3, 2);
+      bkCtx.fillRect(-bw / 2 + 1, -14, bw - 3, 2);
+      bkCtx.restore();
+      bx += bw + (Math.random() < 0.12 ? 8 : 1);
+    }
+  }
+  const victorianBooks = finalizeTexture(bkC, 1, 1, aniso);
+
+  // 32. Pitch-Black Reflective Multi-Pane Victorian Casement Window
+  const [swC, swWinCtx] = makeCanvas(256, 384);
+  const wGrad = swWinCtx.createLinearGradient(0, 0, 256, 384);
+  wGrad.addColorStop(0, '#10161e');
+  wGrad.addColorStop(0.55, '#07090d');
+  wGrad.addColorStop(1, '#121820');
+  swWinCtx.fillStyle = wGrad;
+  swWinCtx.fillRect(0, 0, 256, 384);
+  // Subtle diagonal glass reflection sheen
+  swWinCtx.fillStyle = 'rgba(130, 155, 180, 0.11)';
+  swWinCtx.beginPath();
+  swWinCtx.moveTo(20, 0);
+  swWinCtx.lineTo(100, 0);
+  swWinCtx.lineTo(25, 384);
+  swWinCtx.lineTo(0, 384);
+  swWinCtx.closePath();
+  swWinCtx.fill();
+  // Dark wood muntins (2x4 grid)
+  swWinCtx.strokeStyle = '#1b1410';
+  swWinCtx.lineWidth = 10;
+  swWinCtx.strokeRect(4, 4, 248, 376);
+  swWinCtx.beginPath();
+  swWinCtx.moveTo(128, 0);
+  swWinCtx.lineTo(128, 384);
+  for (let r = 1; r < 4; r++) {
+    swWinCtx.moveTo(0, r * 96);
+    swWinCtx.lineTo(256, r * 96);
+  }
+  swWinCtx.stroke();
+  const shutteredWindowDark = finalizeTexture(swC, 1, 1, aniso);
+  shutteredWindowDark.wrapS = THREE.ClampToEdgeWrapping;
+  shutteredWindowDark.wrapT = THREE.ClampToEdgeWrapping;
+
   return {
     adobeStone,
     adobeStoneBump,
@@ -814,6 +1048,15 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
     outpostSign,
     newspaperPage,
     porcelainTile,
+    whiteClapboard,
+    whiteClapboardBump,
+    checkerMarble,
+    checkerMarbleBump,
+    wainscotingWood,
+    wainscotingWoodBump,
+    persianRug,
+    victorianBooks,
+    shutteredWindowDark,
   };
 }
 

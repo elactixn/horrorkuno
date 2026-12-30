@@ -54,14 +54,7 @@ export class AudioEngine {
     246.94, 261.63, 311.13, 349.23, 392.0, 311.13, 293.66, 261.63,
   ];
 
-  private speechUnlocked = false;
-  private voiceMuted = false;
-  private preferredVoice: SpeechSynthesisVoice | null = null;
-  private preferredFemaleVoice: SpeechSynthesisVoice | null = null;
-  private preferredMaleVoice: SpeechSynthesisVoice | null = null;
-
   public init(): void {
-    this.unlockSpeechSynthesis();
     if (this.initialized) {
       if (this.ctx && this.ctx.state === 'suspended') {
         void this.ctx.resume();
@@ -335,20 +328,10 @@ export class AudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.05);
     }
-    if (muted) this.stopSpeech();
   }
 
   public isMuted(): boolean {
     return this.muted;
-  }
-
-  public setVoiceMuted(muted: boolean): void {
-    this.voiceMuted = muted;
-    if (muted) this.stopSpeech();
-  }
-
-  public isVoiceMuted(): boolean {
-    return this.voiceMuted;
   }
 
   public setVolume(vol: number): void {
@@ -363,148 +346,136 @@ export class AudioEngine {
   }
 
   // =========================================================================
-  // BUILT-IN BROWSER speechSynthesis VOICED NPC & WHISPER ENGINE (Zero MP3s)
+  // PURE ATMOSPHERIC HORROR AUDIO CUES (Zero TTS / Zero speechSynthesis)
   // =========================================================================
-  private refreshSpeechVoices(): void {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const voices = window.speechSynthesis.getVoices();
-    if (!voices.length) return;
-
-    const phVoice = voices.find((v) => /en-ph|fil|tl-ph|tagalog/i.test(v.lang) || /filipino|philippines/i.test(v.name));
-    const enVoices = voices.filter((v) => /^en/i.test(v.lang));
-    this.preferredVoice = phVoice ?? enVoices[0] ?? voices[0] ?? null;
-
-    this.preferredFemaleVoice =
-      phVoice ??
-      enVoices.find((v) => /female|samantha|victoria|karen|zira|aria|jenny|moira|tessa/i.test(v.name)) ??
-      this.preferredVoice;
-
-    this.preferredMaleVoice =
-      phVoice ??
-      enVoices.find((v) => /male|daniel|david|mark|alex|fred|george|guy/i.test(v.name)) ??
-      this.preferredVoice;
-  }
-
-  public unlockSpeechSynthesis(): void {
-    if (this.speechUnlocked) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    this.speechUnlocked = true;
-    try {
-      this.refreshSpeechVoices();
-      window.speechSynthesis.onvoiceschanged = () => this.refreshSpeechVoices();
-      // Silent unlock nudge on first user gesture
-      const dummy = new SpeechSynthesisUtterance('');
-      dummy.volume = 0;
-      window.speechSynthesis.speak(dummy);
-    } catch {
-      // ignore unsupported browser synthesis
-    }
-  }
-
-  public stopSpeech(): void {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore
-    }
-  }
-
-  private playSpeechStaticBed(durationSec: number, gainLevel = 0.055): void {
+  public playWhisperBreath(pan = 0, gainLevel = 0.08): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
     const now = this.ctx.currentTime;
-    const dur = Math.min(9.0, Math.max(1.2, durationSec));
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
-    src.loop = true;
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = 1480;
-    bp.Q.value = 1.4;
+    bp.frequency.setValueAtTime(520, now);
+    bp.frequency.exponentialRampToValueAtTime(1180, now + 0.32);
+    bp.frequency.exponentialRampToValueAtTime(360, now + 0.92);
+    bp.Q.value = 3.2;
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(gainLevel, now + 0.18);
-    g.gain.setValueAtTime(gainLevel, now + Math.max(0.25, dur - 0.35));
-    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    g.gain.linearRampToValueAtTime(gainLevel, now + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.98);
+    src.connect(bp);
+    bp.connect(g);
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      g.connect(p);
+      p.connect(this.masterGain);
+    } else {
+      g.connect(this.masterGain);
+    }
+    src.start(now, Math.random() * 1.2, 1.05);
+  }
+
+  public playBrakeHiss(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2400, now);
+    bp.frequency.exponentialRampToValueAtTime(980, now + 0.85);
+    bp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
     src.connect(bp);
     bp.connect(g);
     g.connect(this.masterGain);
-    src.start(now, Math.random() * 1.2, dur + 0.05);
+    src.start(now, Math.random() * 1.0, 0.95);
   }
 
-  public speakCharacterLine(
-    profile: 'mang_ernesto' | 'aling_pilar' | 'lola_soling' | 'radio' | 'whisper' | 'well_cry' | 'narrator',
-    text: string,
-    opts?: { cancelPrevious?: boolean }
-  ): void {
-    if (this.muted || this.voiceMuted) return;
-    if (!text.trim()) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  public playDoorClick(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [0, 0.075].forEach((offset, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(i === 0 ? 480 : 210, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(75, now + offset + 0.06);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.24, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.065);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.07);
+    });
+  }
 
-    this.unlockSpeechSynthesis();
-    if (!this.preferredVoice) this.refreshSpeechVoices();
+  public playCandleSnuff(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1600, now);
+    lp.frequency.exponentialRampToValueAtTime(220, now + 0.34);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.26, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, Math.random() * 1.1, 0.4);
+  }
 
-    const shouldCancel = opts?.cancelPrevious !== false;
-    try {
-      if (shouldCancel) {
-        window.speechSynthesis.cancel();
-      }
-      const utter = new SpeechSynthesisUtterance(text);
-      const volScale = Math.max(0.1, Math.min(1, this.volume));
-
-      switch (profile) {
-        case 'mang_ernesto':
-          utter.pitch = 0.78;
-          utter.rate = 0.88;
-          utter.volume = 0.9 * volScale;
-          if (this.preferredMaleVoice) utter.voice = this.preferredMaleVoice;
-          break;
-        case 'aling_pilar':
-          utter.pitch = 1.05;
-          utter.rate = 0.82;
-          utter.volume = 0.85 * volScale;
-          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
-          break;
-        case 'lola_soling':
-          utter.pitch = 0.72;
-          utter.rate = 0.74;
-          utter.volume = 0.9 * volScale;
-          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
-          break;
-        case 'radio':
-          utter.pitch = 0.70 + Math.random() * 0.14;
-          utter.rate = 0.72 + Math.random() * 0.08;
-          utter.volume = 0.65 * volScale;
-          if (this.preferredMaleVoice) utter.voice = this.preferredMaleVoice;
-          this.playSpeechStaticBed(Math.min(8.0, Math.max(2.2, text.length * 0.068)), 0.075);
-          break;
-        case 'well_cry':
-          utter.pitch = 0.78 + Math.random() * 0.07;
-          utter.rate = 0.70 + Math.random() * 0.06;
-          utter.volume = 0.62 * volScale;
-          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
-          this.playSpeechStaticBed(Math.min(5.5, Math.max(2.0, text.length * 0.075)), 0.045);
-          break;
-        case 'whisper':
-          utter.pitch = 0.65 + Math.random() * 0.18;
-          utter.rate = 0.71 + Math.random() * 0.09;
-          utter.volume = 0.56 * volScale;
-          if (this.preferredFemaleVoice) utter.voice = this.preferredFemaleVoice;
-          this.playSpeechStaticBed(Math.min(5.0, Math.max(1.8, text.length * 0.072)), 0.05);
-          break;
-        case 'narrator':
-          utter.pitch = 0.80;
-          utter.rate = 0.84;
-          utter.volume = 0.76 * volScale;
-          if (this.preferredVoice) utter.voice = this.preferredVoice;
-          break;
-      }
-
-      if (utter.voice) utter.lang = utter.voice.lang;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // ignore synthesis playback failures
+  public playFloorboardSnap(pan = 0): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(260, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.09);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.2, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(g);
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      g.connect(p);
+      p.connect(this.masterGain);
+    } else {
+      g.connect(this.masterGain);
     }
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  public playEngineIdle(durationSec = 2.4): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(48, now);
+    osc.frequency.linearRampToValueAtTime(34, now + durationSec * 0.7);
+    osc.frequency.exponentialRampToValueAtTime(16, now + durationSec);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 140;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.05);
   }
 
   private setupAmbientBeds(): void {
@@ -2249,7 +2220,6 @@ export class AudioEngine {
   }
 
   public dispose(): void {
-    this.stopSpeech();
     this.detachLocalMicAnalyser();
     try {
       this.radioStaticSource?.stop();

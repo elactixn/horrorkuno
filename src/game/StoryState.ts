@@ -242,13 +242,13 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
       return {
         stageLabel: 'Act I — The Wrong Arrival',
         primary: progress.boltCuttersFound
-          ? 'Cut the chained Barrio Archway Gate'
-          : 'Silence the AM radio & retrieve Bolt Cutters from Sari-Sari Store',
+          ? 'The archway chain is rusted thin'
+          : 'Silence the crackling radio — the shutter hides heavy iron',
         subtasks: [
-          { label: 'Lola’s brass watch on the Waiting Shed bench', done: progress.watchFound },
-          { label: 'Pry Mang Kiko’s shuttered Sari-Sari Store', done: progress.sariShutterOpen },
-          { label: 'Take Bolt Cutters leaning by the counter', done: progress.boltCuttersFound },
-          { label: 'Cut the rusted padlock on Barrio Archway Gate', done: progress.archwayCut },
+          { label: 'Something brass ticks softly in the waiting shed', done: progress.watchFound },
+          { label: 'Behind Mang Kiko’s shutter — ink still wet', done: progress.sariShutterOpen },
+          { label: 'Cold bolt cutters leaning by the jars', done: progress.boltCuttersFound },
+          { label: 'Break the chain on San Isidro’s archway', done: progress.archwayCut },
           ...sampTask,
         ],
       };
@@ -259,20 +259,20 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
       return {
         stageLabel: 'Act II — The Three Witnesses',
         primary: progress.chapelBellActive && !progress.chapelBellCompleted
-          ? `Survive the Chapel Bell holdout (${Math.ceil(progress.chapelBellTimer)}s)`
+          ? `The belfry answers (${Math.ceil(progress.chapelBellTimer)}s)`
           : progress.fuelCanFound && progress.crankFuseFound && partsDone
             ? dualGen
-              ? 'One holds Fuel Valve + one pulls Crank simultaneously!'
-              : 'Insert Fuse & Fuel — Hold [E] to crank Gate Generator'
-            : 'Complete the Outpost, Chapel, Dry Well & Tool Shed trials',
+              ? 'Hold the fuel valve and crank together'
+              : 'Feed the estate generator — wake the white house'
+            : 'Three silences keep the white house locked',
         subtasks: [
-          { label: 'Outpost Key (Barangay Outpost desk)', done: progress.outpostKeyFound },
+          { label: 'The tanod desk holds a key to the dry well', done: progress.outpostKeyFound },
           {
             label: progress.chapelBellCompleted
-              ? 'Chapel Bell survived → Chapel Key'
+              ? 'The bell went quiet — a key waits beneath the cross'
               : progress.chapelBellActive
-                ? `Chapel Bell ringing (${Math.ceil(progress.chapelBellTimer)}s left)`
-                : `Old Chapel candles (${progress.chapelCandlesLit.length}/3) → Chapel Key`,
+                ? `Hold ground under the tolling bell (${Math.ceil(progress.chapelBellTimer)}s)`
+                : `Three unlit tapers wait at the stone altar (${progress.chapelCandlesLit.length}/3)`,
             done: progress.chapelBellCompleted && progress.chapelKeyFound,
             warning: progress.chapelBellActive && !progress.chapelBellCompleted,
           },
@@ -281,11 +281,11 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
             : []),
           {
             label: progress.wellCompleted
-              ? 'Dry Well bucket raised → Fuel Can & Locket'
-              : 'Dry Well bucket → Generator Fuel Can',
+              ? 'The bucket returned heavy with mud, fuel & silver'
+              : 'A voice weeps beneath the dry well rope',
             done: progress.fuelCanFound,
           },
-          { label: 'Tool Shed → Generator Crank & Heavy Fuse', done: progress.crankFuseFound },
+          { label: 'Tool shed workbench — crank & heavy fuse', done: progress.crankFuseFound },
           ...(progress.requiredParts > 0
             ? [
                 {
@@ -301,17 +301,17 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch3_ground':
       return {
-        stageLabel: 'Act III — The 1924 Memory Shift',
+        stageLabel: 'Act III — The White House (1924)',
         primary: !progress.portraitExamined
-          ? 'Examine the scratched-out 1924 Founding Portrait in the Sala'
+          ? 'Someone has been standing in the parlor — inspect the portrait'
           : !progress.stairSealsUnlocked && progress.totalPlayers >= 2
-            ? `Activate ${progress.requiredSeals} brass floor seals together (Dining, Sala, Upper)`
+            ? `Press ${progress.requiredSeals} brass floor seals together`
             : progress.brassCrestFound
-              ? 'Unlock the Grand Staircase Gate'
-              : 'Search Dining/Kitchen & Pantry for Amulet #1 and Brass Crest',
+              ? 'Fresh mud leads up the crimson runner'
+              : 'The rice pot is still warm. Search the dining hall & pantry',
         subtasks: [
-          { label: 'Amulet #1 (Sun) inside cold rice pot', done: progress.amuletsCollected.includes('amulet_sun') },
-          { label: "Brass Crest (Servant's Pantry)", done: progress.brassCrestFound },
+          { label: 'Something brass gleams in the warm kaldero', done: progress.amuletsCollected.includes('amulet_sun') },
+          { label: 'A crest left behind in the servant’s pantry', done: progress.brassCrestFound },
           ...(progress.totalPlayers >= 2
             ? [
                 {
@@ -320,23 +320,23 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
                 },
               ]
             : []),
-          { label: 'Unlock Grand Staircase Gate', done: progress.stairGateUnlocked },
+          { label: 'Unlatch the grand staircase gate', done: progress.stairGateUnlocked },
           ...sampTask,
         ],
       };
 
     case 'ch4_upper':
       return {
-        stageLabel: 'Act III — The 1924 Memory Shift (Upper Floor)',
+        stageLabel: 'Act III — Elena’s Wedding Night',
         primary:
           progress.amuletsCollected.length >= 3
-            ? 'Return downstairs to Basement Trapdoor (1-9-2-4)'
-            : 'Search Master Bedroom, Study (1924 plaque) & Balcony',
+            ? 'The house holds its breath — descend to the cellar (1-9-2-4)'
+            : 'Every room upstairs still waits for a bride who never arrived',
         subtasks: [
-          { label: 'Amulet #2 (Crescent) in Master Bedroom', done: progress.amuletsCollected.includes('amulet_moon') },
-          { label: 'Solve Study Wall Plaque (1924) → Amulet #3 (Key)', done: progress.amuletsCollected.includes('amulet_key') },
+          { label: 'A silver crescent watches the cracked vanity mirror', done: progress.amuletsCollected.includes('amulet_moon') },
+          { label: 'The study remembers the flood year (1924)', done: progress.amuletsCollected.includes('amulet_key') },
           ...(progress.hasFakeAmulet && !progress.discardedFakeAmulet
-            ? [{ label: 'Carrying fake Cracked Eye bark (Do NOT burn!)', done: false, warning: true }]
+            ? [{ label: 'Carrying black Balete bark — DO NOT feed the fire', done: false, warning: true }]
             : []),
           ...sampTask,
         ],
@@ -344,45 +344,45 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
 
     case 'ch5_basement':
       return {
-        stageLabel: 'Act III — Basement Betrayal (1-9-2-4)',
+        stageLabel: 'Act III — Built Over the Mass Grave',
         primary: !progress.trapdoorUnlocked
-          ? 'Dial 1-9-2-4 on the Basement Trapdoor'
+          ? 'The cellar lock remembers the year the river rose (1-9-2-4)'
           : !progress.basementGrateCranked
-            ? 'Hold [E] to crank open the Basement Iron Grate'
+            ? 'Force open the rusted iron grate'
             : !progress.altarUnlocked
-              ? 'Place 3 true brass amulets on the cellar altar'
-              : "Read Lola's Final Letter & prepare for blackout",
+              ? 'Return the three bloodlines’ brass to the stone'
+              : 'Read Lola’s last letter — then run for the window',
         subtasks: [
-          { label: 'Unlock Basement Trapdoor (1-9-2-4)', done: progress.trapdoorUnlocked },
-          { label: 'Crank open Basement Iron Grate', done: progress.basementGrateCranked },
-          { label: 'Consecrate Oracion Altar', done: progress.altarUnlocked },
-          { label: "Take Lola's Final Letter", done: progress.scrollCollected },
+          { label: 'Unlock cellar trapdoor (1-9-2-4)', done: progress.trapdoorUnlocked },
+          { label: 'Crank open the iron cellar grate', done: progress.basementGrateCranked },
+          { label: 'Set the three brass relics on the altar', done: progress.altarUnlocked },
+          { label: 'Take Lola’s folded final letter', done: progress.scrollCollected },
           ...sampTask,
         ],
       };
 
     case 'ch6_courtyard':
       return {
-        stageLabel: 'Act IV — Monsoon Courtyard Escape',
-        primary: `Flip both Back Gate switches (${progress.backGateSwitches.length}/2) — hide in cogon grass!`,
+        stageLabel: 'Act IV — Monsoon Courtyard',
+        primary: `Two rusted gate switches (${progress.backGateSwitches.length}/2) — drop low in the grass`,
         subtasks: [
-          { label: 'West Gate Switch', done: progress.backGateSwitches.includes('sw_left') },
-          { label: 'East Gate Switch', done: progress.backGateSwitches.includes('sw_right') },
-          { label: 'Enter Bamboo Grove', done: progress.courtyardCleared },
+          { label: 'West courtyard latch', done: progress.backGateSwitches.includes('sw_left') },
+          { label: 'East courtyard latch', done: progress.backGateSwitches.includes('sw_right') },
+          { label: 'Slip past the iron into the bamboo', done: progress.courtyardCleared },
           ...sampTask,
         ],
       };
 
     case 'ch7_maze':
       return {
-        stageLabel: 'Act IV — The False Victory (Bamboo Maze)',
-        primary: `Follow red ribbons quietly — collect Blessed Incense (${progress.incenseCollected.length}/${progress.requiredIncense})`,
+        stageLabel: 'Act IV — The Red-Ribbon Bamboo',
+        primary: `Don’t trust familiar voices in the dark (${progress.incenseCollected.length}/${progress.requiredIncense} incense)`,
         subtasks: [
           {
             label: `Blessed Incense Sticks (${progress.incenseCollected.length}/${progress.requiredIncense})`,
             done: progress.incenseCollected.length >= progress.requiredIncense,
           },
-          { label: 'Reach Giant Balete Clearing', done: progress.baleteEntered },
+          { label: 'Reach the roots where the road ends', done: progress.baleteEntered },
           ...sampTask,
         ],
       };
@@ -392,19 +392,19 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
         stageLabel: 'Act V — The Sixty-Year Hour',
         primary:
           progress.ritualStepsDone >= 3
-            ? 'Cross the Dawn Gate to escape!'
+            ? 'Amber dawn breaks beyond the wrought iron'
             : progress.totalPlayers >= 2
-              ? 'Hold the Balete ritual circles together (30s) to ignite dawn!'
-              : 'Light the Cleansing Brazier (or offer 3 Sampaguita at Elena’s Grave)',
+              ? 'Hold the ritual circle together beneath the Balete'
+              : 'Feed the brazier — or speak Elena’s name over white sampaguita',
         subtasks: [
-          { label: "Inspect Lola Soling's dropped shawl", done: progress.shawlFound },
+          { label: 'Lola’s wool shawl lies damp beneath the roots', done: progress.shawlFound },
           {
             label: `Blessed Incense (${progress.incenseCollected.length}/${progress.requiredIncense})`,
             done: progress.incenseCollected.length >= progress.requiredIncense,
           },
           { label: `Cleansing Brazier (${progress.ritualStepsDone}/3)`, done: progress.ritualStepsDone >= 3 },
           ...(progress.sampaguitaCollected.length >= 3
-            ? [{ label: "Offer 3 Sampaguita at Elena's Grave (Secret Ending)", done: false }]
+            ? [{ label: 'Lay the 3 Sampaguita garlands at Elena’s marker', done: false }]
             : sampTask),
         ],
       };

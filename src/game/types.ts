@@ -1,5 +1,16 @@
 export type GamePhase = 'title' | 'lobby' | 'playing' | 'ending';
 
+export type CutsceneId = 'intro_ride' | 'red_windows' | 'memory_shift_1924' | 'sixty_year_hour';
+
+export interface CutsceneHudState {
+  id: CutsceneId;
+  title?: string;
+  speaker?: string;
+  tagalog?: string;
+  english?: string;
+  fadeOpacity: number;
+}
+
 export type StoryAct = 1 | 2 | 3 | 4 | 5;
 
 export type StoryChapter = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -281,6 +292,7 @@ export interface HudSnapshot {
   creakAlert?: boolean;
   chaseIntensity?: number; // 0..1 visceral chase chromatic/grain/vignette overlay
   breathIntensity?: number; // 0..1 stamina/terror breathing pulse
+  cutscene?: CutsceneHudState | null;
   screenMarkers: ScreenMarker[];
 }
 
@@ -335,6 +347,8 @@ export type NetMessage =
   | { type: 'mimic_call'; x: number; y: number; z: number; line: string }
   | { type: 'player_spirit'; playerId: string; playerName: string }
   | { type: 'CHAPEL_COMPLETE' }
+  | { type: 'CUTSCENE_START'; id: CutsceneId }
+  | { type: 'CUTSCENE_SKIP'; id: CutsceneId }
   | { type: 'NPC_DIALOGUE'; npcId: NpcId; questionId: string; questionText: string; responseText: string; askedBy: string }
   | { type: 'trigger_ending'; endingId: EndingId; sacrificeName?: string };
 

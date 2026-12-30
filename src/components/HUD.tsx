@@ -35,7 +35,6 @@ interface HUDProps {
   maxPlayers?: number;
   paused: boolean;
   muted: boolean;
-  voiceMuted?: boolean;
   volume: number;
   sensitivity: number;
   onResume: () => void;
@@ -51,7 +50,6 @@ interface HUDProps {
   onCloseNpcModal: () => void;
   onAskNpcQuestion: (npcId: NpcId, questionId: string, questionText: string, responseText: string) => void;
   onToggleMute: () => void;
-  onToggleVoiceMuted?: () => void;
   onVolumeChange: (v: number) => void;
   onSensitivityChange: (s: number) => void;
   onLeaveGame: () => void;
@@ -59,6 +57,7 @@ interface HUDProps {
   voiceToast?: string | null;
   onToggleVoice?: () => void;
   onDialClick?: () => void;
+  onSkipCutscene?: () => void;
 }
 
 function formatTimer(seconds: number): string {
@@ -79,7 +78,6 @@ export function HUD({
   maxPlayers = 1,
   paused,
   muted,
-  voiceMuted = false,
   volume,
   sensitivity,
   onResume,
@@ -95,7 +93,6 @@ export function HUD({
   onCloseNpcModal,
   onAskNpcQuestion,
   onToggleMute,
-  onToggleVoiceMuted,
   onVolumeChange,
   onSensitivityChange,
   onLeaveGame,
@@ -103,6 +100,7 @@ export function HUD({
   voiceToast = null,
   onToggleVoice,
   onDialClick,
+  onSkipCutscene,
 }: HUDProps) {
   const [showJournal, setShowJournal] = useState(false);
   const objectives = getCurrentObjectives(progress);
@@ -122,6 +120,7 @@ export function HUD({
     hud.dangerLevel * 0.45 + hud.gazeTerror * 0.55 + lowSanityFactor * 0.18 + chaseFactor * 0.24
   );
   const grainOpacity = Math.min(0.76, 0.3 + lowSanityFactor * 0.24 + chaseFactor * 0.24 + breathFactor * 0.08);
+  const cutsceneActive = Boolean(hud.cutscene);
   const modalOpen = Boolean(
     hud.activeDiary || hud.activeNpcId || hud.studyLockOpen || hud.trapdoorLockOpen || hud.brazierChoiceOpen
   );
@@ -366,7 +365,7 @@ export function HUD({
       </div>
 
       {/* Center Reticle, Contextual [E] Prompt & Hold-Progress Bar */}
-      {!paused && !modalOpen && !hud.jumpscareEntity && (
+      {!paused && !modalOpen && !hud.jumpscareEntity && !cutsceneActive && (
         <div className="fixed inset-0 flex flex-col items-center justify-center pointer-events-none">
           <div
             className={`w-1.5 h-1.5 rounded-full transition-transform duration-150 ${
@@ -693,6 +692,54 @@ export function HUD({
         </div>
       )}
 
+      {/* In-Engine Cinematic Cutscene Letterbox, Subtitles & [Space] Skip */}
+      {hud.cutscene && (
+        <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between">
+          {/* Fade-in / fade-out veil */}
+          {hud.cutscene.fadeOpacity > 0.01 && (
+            <div
+              className="fixed inset-0 bg-black pointer-events-none"
+              style={{ opacity: Math.min(1, Math.max(0, hud.cutscene.fadeOpacity)) }}
+            />
+          )}
+          {/* Top Letterbox Bar */}
+          <div className="relative w-full h-[12vh] min-h-[56px] bg-black flex items-end justify-center pb-3">
+            {hud.cutscene.title && (
+              <span className="font-display text-xs tracking-[0.26em] text-[#d6c7ab]/85 uppercase">
+                {hud.cutscene.title}
+              </span>
+            )}
+          </div>
+          {/* Bottom Letterbox Bar + Subtitles + Skip Button */}
+          <div className="relative w-full h-[16vh] min-h-[96px] bg-black flex flex-col items-center justify-center px-6 text-center">
+            {hud.cutscene.english && (
+              <div className="max-w-2xl space-y-1">
+                {hud.cutscene.speaker && (
+                  <p className="font-display text-[10px] tracking-[0.22em] text-[#d97706] uppercase">
+                    {hud.cutscene.speaker}
+                  </p>
+                )}
+                {hud.cutscene.tagalog && (
+                  <p className="text-xs italic text-[#b5aa99] leading-snug">
+                    {hud.cutscene.tagalog}
+                  </p>
+                )}
+                <p className="text-sm font-medium text-[#f5f0e6] leading-snug">
+                  {hud.cutscene.english}
+                </p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onSkipCutscene}
+              className="pointer-events-auto cursor-pointer absolute right-5 bottom-4 px-3 py-1.5 bg-[#121110]/90 hover:bg-[#1f1c18] border border-[#3a3129] text-[11px] font-mono-code text-[#e7e2d5] tracking-wider transition-colors"
+            >
+              [Space] Skip
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Full-Screen 512x512 Procedural Canvas Portrait Jumpscare + Chromatic Split + Hard-Light Flash */}
       {hud.jumpscareEntity && (() => {
         const portraitUrl = getJumpscarePortraitDataUrl(hud.jumpscareEntity);
@@ -769,24 +816,6 @@ export function HUD({
                   <span>{muted ? 'Muted' : 'Enabled'}</span>
                 </button>
               </div>
-
-              {onToggleVoiceMuted && (
-                <div className="flex items-center justify-between text-xs text-[#c7bfb4]">
-                  <span>Character Voices</span>
-                  <button
-                    type="button"
-                    onClick={onToggleVoiceMuted}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#2c2723] hover:border-[#dc2626] text-[#e7e2d5] cursor-pointer"
-                  >
-                    {voiceMuted ? (
-                      <VolumeX className="w-3.5 h-3.5 text-[#ef4444]" />
-                    ) : (
-                      <Volume2 className="w-3.5 h-3.5" />
-                    )}
-                    <span>{voiceMuted ? 'Muted' : 'Enabled'}</span>
-                  </button>
-                </div>
-              )}
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-[#c7bfb4]">

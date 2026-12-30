@@ -1,6 +1,7 @@
 import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
 import type {
   CoopHoldStation,
+  CutsceneId,
   EndingId,
   EntitySyncState,
   NetMessage,
@@ -56,6 +57,8 @@ export interface NetworkCallbacks {
   onLocalVoiceStream?: (stream: MediaStream) => void;
   onLocalVoiceEnded?: () => void;
   onChapelComplete?: () => void;
+  onCutsceneStart?: (id: CutsceneId) => void;
+  onCutsceneSkip?: (id: CutsceneId) => void;
   onNpcDialogueReceived?: (payload: {
     npcId: NpcId;
     questionId: string;
@@ -446,6 +449,12 @@ export class NetworkManager {
         this.broadcastToClients(msg, senderId);
         break;
       }
+
+      case 'CUTSCENE_SKIP': {
+        this.callbacks.onCutsceneSkip?.(msg.id);
+        this.broadcastToClients(msg, senderId);
+        break;
+      }
     }
   }
 
@@ -542,6 +551,14 @@ export class NetworkManager {
       case 'CHAPEL_COMPLETE':
         this.processClientPickupDelta({ kind: 'complete_chapel_holdout' });
         this.callbacks.onChapelComplete?.();
+        break;
+
+      case 'CUTSCENE_START':
+        this.callbacks.onCutsceneStart?.(msg.id);
+        break;
+
+      case 'CUTSCENE_SKIP':
+        this.callbacks.onCutsceneSkip?.(msg.id);
         break;
 
       case 'NPC_DIALOGUE':
@@ -738,6 +755,20 @@ export class NetworkManager {
       this.broadcastToClients(msg);
     } else if (this.mode === 'client' && this.hostConn?.open) {
       this.hostConn.send(msg);
+    }
+  }
+
+  public broadcastCutsceneStart(id: CutsceneId): void {
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'CUTSCENE_START', id });
+    }
+  }
+
+  public sendCutsceneSkip(id: CutsceneId): void {
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'CUTSCENE_SKIP', id });
+    } else if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'CUTSCENE_SKIP', id });
     }
   }
 

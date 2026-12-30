@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
   CoopHoldStation,
+  CutsceneId,
   DiaryEntry,
   EntitySyncState,
   EntityType,
@@ -20,6 +21,7 @@ import { AudioEngine } from './AudioEngine';
 import { createProceduralTextures, disposeTextures, type GameTextureSet } from './ProceduralTextures';
 import { FolkloreEntity } from './Entities';
 import { createSeededRng } from './StoryState';
+import { CutsceneManager } from './CutsceneManager';
 
 type FloorLevel = 'exterior' | 'ground' | 'upper' | 'basement';
 
@@ -126,6 +128,8 @@ export interface SceneManagerCallbacks {
   onMimicCallTriggered?: (x: number, y: number, z: number, line: string) => void;
   onStatDelta?: (delta: { revives?: number; cluesFound?: number; sanitySample?: number; timesDowned?: number }) => void;
   onChapelComplete?: () => void;
+  onCutsceneStart?: (id: CutsceneId) => void;
+  onCutsceneSkip?: (id: CutsceneId) => void;
   onToggleVoiceRequested?: () => void;
   onSanityCollapsed: () => void;
   onPauseRequested: () => void;
@@ -404,8 +408,25 @@ export class SceneManager {
   private doorCreakBackTimer = 28;
 
   // 5-Act Cinematic Horror Flow state & dynamic setpiece refs
+  private cutsceneMgr = new CutsceneManager();
+  private cutsceneIntroDone = false;
+  private cutsceneRedWinDone = false;
+  private cutsceneMemDone = false;
+  private cutsceneBaleteDone = false;
+  private jeepneyGroup: THREE.Group | null = null;
+  private jeepneyRosary: THREE.Group | null = null;
   private jeepneyHeadlightMat: THREE.MeshBasicMaterial | null = null;
+  private jeepneyTaillightMat: THREE.MeshBasicMaterial | null = null;
   private jeepneyBeamLight: THREE.SpotLight | null = null;
+  private jeepneyDeparted = false;
+  private jeepneyDepartZ = 53.3;
+  private laperalRedWindowMats: THREE.MeshStandardMaterial[] = [];
+  private foyerCandleFlames: THREE.Mesh[] = [];
+  private foyerCandleLights: THREE.PointLight[] = [];
+  private foyerCandlesSnuffed = false;
+  private shiftingPortraitCanvas: HTMLCanvasElement | null = null;
+  private shiftingPortraitTex: THREE.CanvasTexture | null = null;
+  private shiftingPortraitCrestsDrawn = -1;
   private bridgeFloodMesh: THREE.Mesh | null = null;
   private falseVictoryFloodMesh: THREE.Mesh | null = null;
   private act1SequenceTimer = 0;
@@ -1531,6 +1552,7 @@ export class SceneManager {
     });
     // Headlights (sputter twice and die in Act I Cold Open) & dim red taillights
     this.jeepneyHeadlightMat = new THREE.MeshBasicMaterial({ color: 0xffdf99 });
+    this.jeepneyTaillightMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
     [-0.58, 0.58].forEach((hx) => {
       const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.09, 12), jeepChromeMat);
       bezel.rotation.x = Math.PI / 2;
@@ -1538,21 +1560,53 @@ export class SceneManager {
       const hl = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.1, 12), this.jeepneyHeadlightMat!);
       hl.rotation.x = Math.PI / 2;
       hl.position.set(hx, 0.88, 2.11);
-      const tail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.16, 0.09, 0.05),
-        new THREE.MeshBasicMaterial({ color: 0x6e1414 })
-      );
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.11, 0.06), this.jeepneyTaillightMat!);
       tail.position.set(hx * 1.15, 0.62, -1.8);
       jeepney.add(bezel, hl, tail);
     });
+    // Interior cabin details for Cutscene 1 (dashboard glow, Manong silhouette, swaying rosary)
+    const dash = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.28, 0.36), ironMat);
+    dash.position.set(0, 1.18, 0.72);
+    const gaugeGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.12),
+      new THREE.MeshBasicMaterial({ color: 0x5cd69a })
+    );
+    gaugeGlow.position.set(-0.38, 1.21, 0.53);
+    gaugeGlow.rotation.y = Math.PI;
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.02, 6, 12), jeepRubberMat);
+    wheel.position.set(-0.38, 1.22, 0.45);
+    wheel.rotation.x = 0.55;
+    // Manong (driver) seated silhouette
+    const manongMat = new THREE.MeshStandardMaterial({ color: 0x161414, roughness: 0.9 });
+    const mTorso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.54, 0.26), manongMat);
+    mTorso.position.set(-0.38, 1.15, 0.08);
+    const mHead = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), manongMat);
+    mHead.position.set(-0.38, 1.56, 0.08);
+    const mCap = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.08, 10), new THREE.MeshStandardMaterial({ color: 0x2a241f, roughness: 0.85 }));
+    mCap.position.set(-0.38, 1.66, 0.05);
+    // Rearview mirror + swaying rosary beads hanging from windshield header
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 0.04), ironMat);
+    mirror.position.set(0, 1.72, 0.72);
+    const rosary = new THREE.Group();
+    rosary.position.set(0, 1.68, 0.72);
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.26, 6), new THREE.MeshStandardMaterial({ color: 0x8f7e62 }));
+    cord.position.y = -0.13;
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.09, 0.012), new THREE.MeshStandardMaterial({ color: 0xc29c4e, metalness: 0.8, roughness: 0.3 }));
+    crossV.position.y = -0.28;
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, 0.012), new THREE.MeshStandardMaterial({ color: 0xc29c4e, metalness: 0.8, roughness: 0.3 }));
+    crossH.position.y = -0.265;
+    rosary.add(cord, crossV, crossH);
+    this.jeepneyRosary = rosary;
+    jeepney.add(dash, gaugeGlow, wheel, mTorso, mHead, mCap, mirror, rosary);
     jeepney.add(chassis, jFloor, rearStep, hoodBase, hoodCrown, grilleFrame, bumper, windshieldFrame, windshieldGlass, roof);
     groundToSurface(jeepney, 0.03);
+    this.jeepneyGroup = jeepney;
     this.scene.add(jeepney);
     this.addCollider('stalled_jeepney', 'exterior', 2.15, 53.3, 2.1, 4.1);
 
-    this.jeepneyBeamLight = new THREE.SpotLight(0xffcf82, 8.5, 22, Math.PI / 4.8, 0.65, 1.4);
+    this.jeepneyBeamLight = new THREE.SpotLight(0xffcf82, 9.5, 26, Math.PI / 4.5, 0.65, 1.35);
     this.jeepneyBeamLight.position.set(2.15, 1.0, 51.1);
-    this.jeepneyBeamLight.target.position.set(1.0, 0.1, 42.0);
+    this.jeepneyBeamLight.target.position.set(1.0, 0.1, 40.0);
     this.jeepneyBeamLight.castShadow = false;
     this.scene.add(this.jeepneyBeamLight, this.jeepneyBeamLight.target);
 
@@ -2466,91 +2520,158 @@ export class SceneManager {
   // ZONES 3, 4 & 5: MULTI-FLOOR BAHAY NA BATO (Ground 0m, Upper +4.2m, Basement -1.8m)
   // =========================================================================
   private buildZone3And4And5BahayNaBato(): void {
+    this.laperalRedWindowMats = [];
+    this.foyerCandleFlames = [];
+    this.foyerCandleLights = [];
+
     const stoneMat = new THREE.MeshStandardMaterial({
       map: this.textures.adobeStone,
       bumpMap: this.textures.adobeStoneBump,
-      bumpScale: 0.06,
+      bumpScale: 0.065,
       roughness: 0.9,
       metalness: 0.05,
+    });
+    const clapboardMat = new THREE.MeshStandardMaterial({
+      map: this.textures.whiteClapboard,
+      bumpMap: this.textures.whiteClapboardBump,
+      bumpScale: 0.055,
+      roughness: 0.84,
+      metalness: 0.04,
+      color: 0xd6d1c6,
+    });
+    const clapboardInteriorMat = new THREE.MeshStandardMaterial({
+      map: this.textures.wainscotingWood,
+      bumpMap: this.textures.wainscotingWoodBump,
+      bumpScale: 0.045,
+      roughness: 0.72,
+      metalness: 0.06,
     });
     const narraMat = new THREE.MeshStandardMaterial({
       map: this.textures.narraWood,
       bumpMap: this.textures.narraWoodBump,
       bumpScale: 0.045,
-      roughness: 0.72,
+      roughness: 0.7,
       metalness: 0.08,
     });
-    const frameDarkMat = new THREE.MeshStandardMaterial({ color: 0x1d140f, roughness: 0.84 });
+    const frameDarkMat = new THREE.MeshStandardMaterial({ color: 0x1b130e, roughness: 0.84 });
+    const trimWhiteMat = new THREE.MeshStandardMaterial({ color: 0xaba598, roughness: 0.82, metalness: 0.04 });
     const floorMat = new THREE.MeshStandardMaterial({
       map: this.textures.floorPlanks,
       bumpMap: this.textures.floorPlanksBump,
       bumpScale: 0.04,
-      roughness: 0.6,
+      roughness: 0.58,
       metalness: 0.08,
     });
-    const machucaMat = new THREE.MeshStandardMaterial({
-      map: this.textures.machucaTile,
-      bumpMap: this.textures.machucaTileBump,
-      bumpScale: 0.025,
-      roughness: 0.55,
-      metalness: 0.1,
+    const marbleMat = new THREE.MeshStandardMaterial({
+      map: this.textures.checkerMarble,
+      bumpMap: this.textures.checkerMarbleBump,
+      bumpScale: 0.02,
+      roughness: 0.28,
+      metalness: 0.14,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
+    });
+    const persianRugMat = new THREE.MeshStandardMaterial({
+      map: this.textures.persianRug,
+      roughness: 0.94,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const crimsonRunnerMat = new THREE.MeshStandardMaterial({
+      color: 0x5c1414,
+      roughness: 0.92,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const mudPrintMat = new THREE.MeshBasicMaterial({
+      color: 0x1d1611,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const booksMat = new THREE.MeshStandardMaterial({
+      map: this.textures.victorianBooks,
+      roughness: 0.88,
+    });
+    const darkShutterWinMat = new THREE.MeshStandardMaterial({
+      map: this.textures.shutteredWindowDark,
+      roughness: 0.26,
+      metalness: 0.28,
     });
     const solihiyaMat = new THREE.MeshStandardMaterial({
       map: this.textures.solihiyaWeave,
       roughness: 0.78,
       metalness: 0.05,
     });
-    const capizMat = new THREE.MeshStandardMaterial({
-      map: this.textures.capizRed,
-      bumpMap: this.textures.capizBump,
-      bumpScale: 0.035,
-      emissive: 0x7f1d1d,
-      emissiveMap: this.textures.capizRed,
-      emissiveIntensity: 1.35,
-      roughness: 0.38,
-    });
-    const capizAmberMat = new THREE.MeshStandardMaterial({
-      map: this.textures.capizAmber,
-      bumpMap: this.textures.capizBump,
-      bumpScale: 0.035,
-      emissive: 0x994c14,
-      emissiveMap: this.textures.capizAmber,
-      emissiveIntensity: 0.82,
-      roughness: 0.38,
-    });
     const roofMat = new THREE.MeshStandardMaterial({
       map: this.textures.rustedIron,
       roughnessMap: this.textures.rustedIronRough,
-      color: 0x261e1a,
-      roughness: 0.84,
-      metalness: 0.5,
+      color: 0x201d1b,
+      roughness: 0.8,
+      metalness: 0.56,
     });
-    const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.52, metalness: 0.84 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x191817, roughness: 0.46, metalness: 0.86 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xb68a3e, roughness: 0.34, metalness: 0.88 });
-    const laceMat = new THREE.MeshStandardMaterial({ color: 0xd9d1be, roughness: 0.94, side: THREE.DoubleSide });
-    const cushionMat = new THREE.MeshStandardMaterial({ color: 0xbca987, roughness: 0.9 });
-    const mossMat = new THREE.MeshStandardMaterial({ color: 0x273222, roughness: 0.95 });
+    const silverMat = new THREE.MeshStandardMaterial({ color: 0xaab0b6, roughness: 0.24, metalness: 0.9 });
+    const copperMat = new THREE.MeshStandardMaterial({ color: 0x8f4d2e, roughness: 0.34, metalness: 0.82 });
+    const velvetMat = new THREE.MeshStandardMaterial({ color: 0x3b1518, roughness: 0.92 });
+    const laceMat = new THREE.MeshStandardMaterial({ color: 0xd5ccb6, roughness: 0.94, side: THREE.DoubleSide });
+    const waxMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc5, roughness: 0.65 });
+    const mossMat = new THREE.MeshStandardMaterial({ color: 0x232f1e, roughness: 0.95 });
+    const vineMat = new THREE.MeshStandardMaterial({ color: 0x1b2c19, roughness: 0.92 });
     const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x8ea4b8,
+      color: 0x7d92a6,
       roughness: 0.14,
-      metalness: 0.2,
+      metalness: 0.22,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.4,
       depthWrite: false,
     });
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color: 0xdde7f0,
+      roughness: 0.1,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.62,
+    });
 
-    // Ground floor structural slab + heritage Machuca tile inlay in Zaguan entry hall
+    // Helper: create a pitched prism gable roof (cross-section triangle extruded along Z or X)
+    const makeGableRoof = (w: number, h: number, d: number, alongZ = true): THREE.Mesh => {
+      const shape = new THREE.Shape();
+      const hw = (alongZ ? w : d) / 2;
+      shape.moveTo(-hw, 0);
+      shape.lineTo(0, h);
+      shape.lineTo(hw, 0);
+      shape.closePath();
+      const len = alongZ ? d : w;
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: len, bevelEnabled: false });
+      geo.translate(0, 0, -len / 2);
+      const mesh = new THREE.Mesh(geo, roofMat);
+      if (!alongZ) mesh.rotation.y = Math.PI / 2;
+      mesh.castShadow = !this.isSoftwareGl;
+      mesh.receiveShadow = true;
+      return mesh;
+    };
+
+    // Helper: ground-floor slab + checkered marble Grand Foyer (Vestibulo)
     const gFloor = new THREE.Mesh(new THREE.BoxGeometry(26, 0.14, 28), floorMat);
     gFloor.position.set(0, 0.0, 0);
     gFloor.receiveShadow = true;
-    const zaguanTiles = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 17.5), machucaMat);
-    zaguanTiles.rotation.x = -Math.PI / 2;
-    zaguanTiles.position.set(0, 0.075, 5.2);
-    zaguanTiles.receiveShadow = true;
-    this.scene.add(gFloor, zaguanTiles);
+    const foyerMarble = new THREE.Mesh(new THREE.PlaneGeometry(9.0, 20.0), marbleMat);
+    foyerMarble.rotation.x = -Math.PI / 2;
+    foyerMarble.position.set(0, 0.078, 4.0);
+    foyerMarble.receiveShadow = true;
+    // Lower parlor Persian rug in dining/entry wing framing
+    const komedorRug = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 4.2), persianRugMat);
+    komedorRug.rotation.x = -Math.PI / 2;
+    komedorRug.position.set(-8.8, 0.079, 7.2);
+    this.scene.add(gFloor, foyerMarble, komedorRug);
 
     // Upper floor slab (+4.2m) with stairwell cutout (X: 1.8..4.4, Z: -6.5..1.5)
     const uSlabW = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.22, 28), floorMat);
@@ -2561,165 +2682,280 @@ export class SceneManager {
     uSlabN.position.set(3.1, 4.1, -10.25);
     const uSlabS = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 12.5), floorMat);
     uSlabS.position.set(3.1, 4.1, 7.75);
-    this.scene.add(uSlabW, uSlabE, uSlabN, uSlabS);
+    const ceilingSlab = new THREE.Mesh(new THREE.BoxGeometry(26.4, 0.2, 28.4), narraMat);
+    ceilingSlab.position.set(0, 8.2, 0);
+    this.scene.add(uSlabW, uSlabE, uSlabN, uSlabS, ceilingSlab);
 
-    // Pitched overhanging corrugated GI hip roof with eaves fascia, gutters & corner downspouts
-    const roofGroup = new THREE.Group();
-    const hipRoof = new THREE.Mesh(new THREE.ConeGeometry(23.8, 5.4, 4), roofMat);
-    hipRoof.position.set(0, 10.95, 0);
-    hipRoof.rotation.y = Math.PI / 4;
-    hipRoof.castShadow = !this.isSoftwareGl;
-    roofGroup.add(hipRoof);
-    const eaveF = new THREE.Mesh(new THREE.BoxGeometry(31.4, 0.34, 0.28), frameDarkMat);
-    eaveF.position.set(0, 8.22, 15.6);
-    const eaveB = eaveF.clone();
-    eaveB.position.z = -15.6;
-    const eaveL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 31.4), frameDarkMat);
-    eaveL.position.set(-15.6, 8.22, 0);
-    const eaveR = eaveL.clone();
-    eaveR.position.x = 15.6;
-    const gutterMat = new THREE.MeshStandardMaterial({ color: 0x3a2e26, roughness: 0.72, metalness: 0.58 });
-    const gutterF = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 31.6, 8), gutterMat);
-    gutterF.rotation.z = Math.PI / 2;
-    gutterF.position.set(0, 8.05, 15.72);
-    const gutterB = gutterF.clone();
-    gutterB.position.z = -15.72;
-    roofGroup.add(eaveF, eaveB, eaveL, eaveR, gutterF, gutterB);
-    // Corner vertical rainwater downspouts
-    [[-13.4, 14.2], [13.4, 14.2], [-13.4, -14.2], [13.4, -14.2]].forEach(([dx, dz]) => {
-      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 8.15, 8), gutterMat);
+    // =========================================================================
+    // LAPERAL WHITE HOUSE (BAGUIO) — ASYMMETRICAL 3-STOREY VICTORIAN-FILIPINO EXTERIOR
+    // =========================================================================
+    const exteriorGroup = new THREE.Group();
+
+    // 1. Steep central gabled main roof + wrought-iron ridge cresting
+    const mainRoof = makeGableRoof(29.8, 5.2, 31.2, true);
+    mainRoof.position.set(0, 8.25, 0);
+    exteriorGroup.add(mainRoof);
+
+    // Main central gable clapboard triangle wall (front & rear)
+    const buildGableFace = (w: number, h: number, z: number, mat: THREE.Material) => {
+      const s = new THREE.Shape();
+      s.moveTo(-w / 2, 0);
+      s.lineTo(0, h);
+      s.lineTo(w / 2, 0);
+      s.closePath();
+      const g = new THREE.Mesh(new THREE.ShapeGeometry(s), mat);
+      g.position.set(0, 8.25, z);
+      return g;
+    };
+    const gableF = buildGableFace(26.8, 4.6, 14.32, clapboardMat);
+    const gableB = buildGableFace(26.8, 4.6, -14.32, clapboardMat);
+    gableB.rotation.y = Math.PI;
+    exteriorGroup.add(gableF, gableB);
+
+    // 2. Asymmetrical protruding Right-Wing 3-storey gabled bay (iconic Laperal silhouette!)
+    const wingBase = new THREE.Mesh(new THREE.BoxGeometry(7.2, 8.4, 2.2), clapboardMat);
+    wingBase.position.set(9.1, 4.2, 15.05);
+    wingBase.castShadow = !this.isSoftwareGl;
+    wingBase.receiveShadow = true;
+    const wingPlinth = new THREE.Mesh(new THREE.BoxGeometry(7.5, 1.3, 2.5), stoneMat);
+    wingPlinth.position.set(9.1, 0.65, 15.05);
+    const wingRoof = makeGableRoof(8.6, 3.6, 4.4, true);
+    wingRoof.position.set(9.1, 8.4, 14.55);
+    const wingGableShape = new THREE.Shape();
+    wingGableShape.moveTo(-3.6, 0);
+    wingGableShape.lineTo(0, 3.2);
+    wingGableShape.lineTo(3.6, 0);
+    wingGableShape.closePath();
+    const wingGableWall = new THREE.Mesh(new THREE.ShapeGeometry(wingGableShape), clapboardMat);
+    wingGableWall.position.set(9.1, 8.4, 16.17);
+    // Tall louvered attic vent + diamond trim in right-wing gable peak
+    const wingVent = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.4, 0.14), frameDarkMat);
+    wingVent.position.set(9.1, 9.6, 16.2);
+    exteriorGroup.add(wingBase, wingPlinth, wingRoof, wingGableWall, wingVent);
+
+    // 3. Left attic dormer gable + tall narrow dormer window
+    const dormerBox = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.6, 3.8), clapboardMat);
+    dormerBox.position.set(-7.6, 9.5, 13.5);
+    const dormerRoof = makeGableRoof(5.0, 2.0, 4.4, true);
+    dormerRoof.position.set(-7.6, 10.8, 13.5);
+    const dormerWin = new THREE.Mesh(new THREE.BoxGeometry(1.25, 1.65, 0.16), darkShutterWinMat);
+    dormerWin.position.set(-7.6, 9.6, 15.42);
+    exteriorGroup.add(dormerBox, dormerRoof, dormerWin);
+
+    // Ornate wrought-iron roof ridge cresting + finials
+    const ridgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.36, 31.2), ironMat);
+    ridgeBar.position.set(0, 13.56, 0);
+    exteriorGroup.add(ridgeBar);
+    for (let rz = -14.5; rz <= 14.5; rz += 2.4) {
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.42, 4), ironMat);
+      spire.position.set(0, 13.86, rz);
+      exteriorGroup.add(spire);
+    }
+
+    // Overhanging cornice fascia, rain gutters, downspouts & diagonal Victorian corbel brackets
+    const gutterMat = new THREE.MeshStandardMaterial({ color: 0x2d2926, roughness: 0.72, metalness: 0.6 });
+    [-14.32, 14.32].forEach((fz) => {
+      const fascia = new THREE.Mesh(new THREE.BoxGeometry(29.8, 0.36, 0.34), trimWhiteMat);
+      fascia.position.set(0, 8.22, fz * 1.07);
+      const gutter = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 30.0, 8), gutterMat);
+      gutter.rotation.z = Math.PI / 2;
+      gutter.position.set(0, 8.04, fz * 1.08);
+      exteriorGroup.add(fascia, gutter);
+    });
+    for (let cx = -12.6; cx <= 12.6; cx += 2.8) {
+      const corbel = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.58), trimWhiteMat);
+      corbel.position.set(cx, 7.82, 14.62);
+      corbel.rotation.x = 0.42;
+      const midBandCorbel = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.44, 0.44), trimWhiteMat);
+      midBandCorbel.position.set(cx, 3.92, 14.48);
+      midBandCorbel.rotation.x = 0.38;
+      exteriorGroup.add(corbel, midBandCorbel);
+    }
+    const midTrimBand = new THREE.Mesh(new THREE.BoxGeometry(27.0, 0.3, 0.75), trimWhiteMat);
+    midTrimBand.position.set(0, 4.22, 14.36);
+    exteriorGroup.add(midTrimBand);
+    [[-13.4, 14.25], [13.4, 14.25], [-13.4, -14.25], [13.4, -14.25]].forEach(([dx, dz]) => {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 8.15, 8), gutterMat);
       pipe.position.set(dx, 4.08, dz);
-      roofGroup.add(pipe);
-    });
-    this.scene.add(roofGroup);
-
-    // Overhanging 2nd-floor dark narra sill band + carved double-stepped wooden corbels
-    const overhangF = new THREE.Mesh(new THREE.BoxGeometry(27.2, 0.38, 1.05), narraMat);
-    overhangF.position.set(0, 4.18, 14.32);
-    const overhangL = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.38, 29.2), narraMat);
-    overhangL.position.set(-13.32, 4.18, 0);
-    const overhangR = overhangL.clone();
-    overhangR.position.x = 13.32;
-    this.scene.add(overhangF, overhangL, overhangR);
-    for (let cx = -12; cx <= 12; cx += 2.4) {
-      const corbel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.52, 0.62), frameDarkMat);
-      corbel.position.set(cx, 3.74, 14.42);
-      const corbelStep = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.28, 0.38), frameDarkMat);
-      corbelStep.position.set(cx, 3.38, 14.28);
-      this.scene.add(corbel, corbelStep);
-    }
-
-    // Ground-floor mossy adobe mortar pilasters & damp stone skirt
-    [-12.6, -7.2, -2.5, 2.5, 7.2, 12.6].forEach((px) => {
-      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.68, 4.05, 0.34), stoneMat);
-      pil.position.set(px, 2.02, 14.32);
-      const moss = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.42, 0.38), mossMat);
-      moss.position.set(px, 0.21, 14.36);
-      this.scene.add(pil, moss);
+      exteriorGroup.add(pipe);
     });
 
-    // Arched zaguan carriage doorway frame + brass knockers + stone steps + hanging rusted Parol star lantern
-    const archTop = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.3, 8, 16, Math.PI), stoneMat);
-    archTop.position.set(0, 3.25, 14.32);
-    const keystone = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.72, 0.42), stoneMat);
-    keystone.position.set(0, 5.15, 14.38);
-    this.scene.add(archTop, keystone);
-    [-0.42, 0.42].forEach((kx) => {
-      const knocker = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 6, 12), brassMat);
-      knocker.position.set(kx, 1.52, 14.16);
-      this.scene.add(knocker);
+    // Ground-floor mossy adobe plinth pilasters framing the facade
+    [-12.6, -7.2, -2.6, 2.6, 5.5, 12.6].forEach((px) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.7, 4.1, 0.38), stoneMat);
+      pil.position.set(px, 2.05, 14.34);
+      const moss = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.48, 0.42), mossMat);
+      moss.position.set(px, 0.24, 14.38);
+      exteriorGroup.add(pil, moss);
     });
-    for (let s = 0; s < 3; s++) {
-      const step = new THREE.Mesh(new THREE.BoxGeometry(5.2 - s * 0.4, 0.16, 0.55), stoneMat);
-      step.position.set(0, 0.08 + (2 - s) * 0.14, 14.65 + s * 0.52);
+
+    // 4. Grand Gabled Entry Portico + Stone Steps + Turned Columns + Recessed 2nd-Floor Balcony
+    const porticoRoof = makeGableRoof(6.8, 1.85, 3.4, true);
+    porticoRoof.position.set(0, 4.2, 15.85);
+    const porticoBeam = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.32, 0.36), trimWhiteMat);
+    porticoBeam.position.set(0, 4.05, 17.25);
+    [-2.7, -1.5, 1.5, 2.7].forEach((px) => {
+      const pBase = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.95, 0.5), stoneMat);
+      pBase.position.set(px, 0.48, 17.2);
+      const pCol = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 3.05, 10), trimWhiteMat);
+      pCol.position.set(px, 2.48, 17.2);
+      exteriorGroup.add(pBase, pCol);
+    });
+    for (let s = 0; s < 4; s++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(5.6 - s * 0.35, 0.16, 0.58), stoneMat);
+      step.position.set(0, 0.08 + (3 - s) * 0.13, 14.8 + s * 0.56);
       step.receiveShadow = true;
-      this.scene.add(step);
+      exteriorGroup.add(step);
     }
-    // Hanging wrought-iron porch lantern + faded crimson-amber Filipino Parol star lantern
+    // Recessed 2nd-floor wooden balustrade balcony above portico
+    const balDeck = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.18, 2.6), narraMat);
+    balDeck.position.set(0, 4.25, 15.65);
+    const balRailF = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.12, 0.14), trimWhiteMat);
+    balRailF.position.set(0, 5.2, 16.9);
+    exteriorGroup.add(porticoRoof, porticoBeam, balDeck, balRailF);
+    for (let bx = -2.9; bx <= 2.9; bx += 0.48) {
+      const baluster = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.042, 0.9, 6), trimWhiteMat);
+      baluster.position.set(bx, 4.74, 16.9);
+      exteriorGroup.add(baluster);
+    }
+    // Hanging iron porch lantern + dim weathered Filipino Parol star
     const porchChain = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.55, 6), ironMat);
-    porchChain.position.set(0, 3.68, 14.95);
+    porchChain.position.set(0, 3.74, 15.95);
     const porchCage = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.34, 6, 1, true), ironMat);
-    porchCage.position.set(0, 3.28, 14.95);
-    const porchBulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffc66e }));
-    porchBulb.position.set(0, 3.28, 14.95);
+    porchCage.position.set(0, 3.34, 15.95);
+    const porchBulb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffc66e }));
+    porchBulb.position.set(0, 3.34, 15.95);
     const porchHalo = makeGlowHalo(0xffb454, 0.95);
-    porchHalo.position.set(0, 3.24, 14.95);
-    this.scene.add(porchChain, porchCage, porchBulb, porchHalo);
-    // Five-pointed hanging Parol beneath balcony eaves
+    porchHalo.position.set(0, 3.3, 15.95);
     const parolGroup = new THREE.Group();
-    parolGroup.position.set(-2.35, 3.45, 14.88);
-    const parolRing = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.022, 6, 16), frameDarkMat);
+    parolGroup.position.set(-2.35, 3.55, 15.2);
+    const parolRing = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.022, 6, 16), frameDarkMat);
     const parolStar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.28, 0.06, 5),
-      new THREE.MeshStandardMaterial({ color: 0xb83828, emissive: 0x7c2015, emissiveIntensity: 0.65, roughness: 0.7 })
+      new THREE.CylinderGeometry(0.26, 0.26, 0.05, 5),
+      new THREE.MeshStandardMaterial({ color: 0x992c20, emissive: 0x5c140d, emissiveIntensity: 0.42, roughness: 0.72 })
     );
     parolStar.rotation.x = Math.PI / 2;
     parolGroup.add(parolRing, parolStar);
-    this.scene.add(parolGroup);
+    exteriorGroup.add(porchChain, porchCage, porchBulb, porchHalo, parolGroup);
 
-    // Wraparound 2nd-floor wooden balcony railing
-    const balRail = new THREE.Mesh(new THREE.BoxGeometry(26.6, 0.12, 0.14), frameDarkMat);
-    balRail.position.set(0, 5.2, 14.78);
-    this.scene.add(balRail);
-    for (let bx = -13; bx <= 13; bx += 0.9) {
-      const baluster = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.92, 0.08), frameDarkMat);
-      baluster.position.set(bx, 4.74, 14.78);
-      this.scene.add(baluster);
-    }
-
-    // Flanking stone planters with ferns & sampaguita blossoms
-    const fernMat = new THREE.MeshStandardMaterial({ color: 0x243b22, roughness: 0.9 });
-    const whitePetalMat = new THREE.MeshStandardMaterial({ color: 0xe6e1d3, roughness: 0.72 });
-    [-3.1, 3.1].forEach((px) => {
-      const pot = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.56, 0.75), stoneMat);
-      pot.position.set(px, 0.28, 15.1);
-      this.scene.add(pot);
-      for (let f = 0; f < 5; f++) {
-        const ang = (f / 5) * Math.PI * 2;
-        const frond = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.72, 5), fernMat);
-        frond.position.set(px + Math.cos(ang) * 0.16, 0.76, 15.1 + Math.sin(ang) * 0.16);
-        frond.rotation.z = Math.cos(ang) * -0.55;
-        frond.rotation.x = Math.sin(ang) * 0.55;
-        this.scene.add(frond);
+    // 5. Tall Recessed Multi-Pane Casement Windows (pitch-black by default; 2 upper panes bleed crimson on reveal!)
+    const buildCasementWindow = (x: number, y: number, z: number, w: number, h: number, isRedTarget: boolean, ajarShutter = false) => {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.34, h + 0.34, 0.26), trimWhiteMat);
+      frame.position.set(x, y, z);
+      let paneMat: THREE.MeshStandardMaterial = darkShutterWinMat;
+      if (isRedTarget) {
+        paneMat = new THREE.MeshStandardMaterial({
+          map: this.textures.shutteredWindowDark,
+          color: 0x3b1818,
+          emissive: 0xb91c1c,
+          emissiveIntensity: 0.0,
+          roughness: 0.25,
+          metalness: 0.15,
+        });
+        this.laperalRedWindowMats.push(paneMat);
       }
-      for (let fl = 0; fl < 3; fl++) {
-        const blossom = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 6), whitePetalMat);
-        blossom.position.set(px + (fl - 1) * 0.16, 0.88 + (fl % 2) * 0.1, 15.22);
-        this.scene.add(blossom);
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.14), paneMat);
+      glass.position.set(x, y, z + 0.08);
+      exteriorGroup.add(frame, glass);
+      // Muntin crossbars
+      [-w * 0.25, 0, w * 0.25].forEach((mx) => {
+        const vb = new THREE.Mesh(new THREE.BoxGeometry(0.06, h, 0.08), frameDarkMat);
+        vb.position.set(x + mx, y, z + 0.16);
+        exteriorGroup.add(vb);
+      });
+      [-h * 0.2, h * 0.2].forEach((my) => {
+        const hb = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, 0.08), frameDarkMat);
+        hb.position.set(x, y + my, z + 0.16);
+        exteriorGroup.add(hb);
+      });
+      // Flanking wooden louvered shutters (one hangs half-ajar!)
+      const shL = new THREE.Mesh(new THREE.BoxGeometry(0.46, h + 0.08, 0.06), frameDarkMat);
+      shL.position.set(x - w / 2 - 0.26, y, z + 0.18);
+      if (ajarShutter) shL.rotation.z = 0.18;
+      const shR = new THREE.Mesh(new THREE.BoxGeometry(0.46, h + 0.08, 0.06), frameDarkMat);
+      shR.position.set(x + w / 2 + 0.26, y, z + 0.18);
+      if (ajarShutter) shR.rotation.y = -0.58;
+      exteriorGroup.add(shL, shR);
+    };
+    buildCasementWindow(-9.6, 6.25, 14.34, 2.2, 2.55, false, true);
+    buildCasementWindow(-4.8, 6.25, 14.34, 2.2, 2.55, false, false);
+    buildCasementWindow(4.8, 6.25, 14.34, 2.2, 2.55, true, true); // Red Window #1!
+    buildCasementWindow(9.1, 6.25, 16.12, 2.5, 2.65, true, false); // Red Window #2 (protruding bay)!
+    buildCasementWindow(-9.6, 2.25, 14.32, 1.9, 1.85, false, false);
+    buildCasementWindow(-4.8, 2.25, 14.32, 1.9, 1.85, false, true);
+    buildCasementWindow(9.1, 2.25, 16.1, 2.2, 1.95, false, false);
+
+    // 6. Clinging facade vines & twisted pine/balete framing trees flanking mansion corners
+    [[-12.8, 3.2, 14.42], [-6.8, 4.6, 14.42], [11.8, 4.0, 16.2]].forEach(([vx, vy, vz]) => {
+      for (let v = 0; v < 4; v++) {
+        const tendril = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.09, 3.8 + v * 0.5, 5), vineMat);
+        tendril.position.set(vx + (v - 1.5) * 0.42, vy - v * 0.35, vz);
+        tendril.rotation.z = (v - 1.5) * 0.14;
+        exteriorGroup.add(tendril);
+      }
+    });
+    const pineBarkMat = new THREE.MeshStandardMaterial({ map: this.textures.baleteBark, roughness: 0.94 });
+    const pineNeedleMat = new THREE.MeshStandardMaterial({ color: 0x0d1711, roughness: 0.96 });
+    [[-16.2, 15.6, 1.15], [16.5, 15.2, 1.0]].forEach(([tx, tz, sc]) => {
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.32 * sc, 0.58 * sc, 9.5 * sc, 8), pineBarkMat);
+      tr.position.set(tx, 4.7 * sc, tz);
+      tr.rotation.z = tx < 0 ? -0.14 : 0.12;
+      exteriorGroup.add(tr);
+      for (let b = 0; b < 3; b++) {
+        const cone = new THREE.Mesh(new THREE.ConeGeometry((3.2 - b * 0.7) * sc, 3.4 * sc, 7), pineNeedleMat);
+        cone.position.set(tx + (tx < 0 ? 0.8 : -0.8), (7.6 + b * 1.9) * sc, tz);
+        exteriorGroup.add(cone);
       }
     });
 
-    // Recessed Mullioned Sliding Capiz Windows (2nd floor) & Iron-Grilled Ventanillas (ground floor)
-    [-9.5, -4.8, 4.8, 9.5].forEach((cx, idx) => {
-      const wMat = idx === 2 ? capizMat : capizAmberMat;
-      const uFrame = new THREE.Mesh(new THREE.BoxGeometry(3.08, 2.24, 0.28), frameDarkMat);
-      uFrame.position.set(cx, 6.08, 14.34);
-      const uWin = new THREE.Mesh(new THREE.BoxGeometry(2.75, 1.9, 0.16), wMat);
-      uWin.position.set(cx, 6.08, 14.42);
-      this.scene.add(uFrame, uWin);
-      [-0.68, 0, 0.68].forEach((mx) => {
-        const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.94, 0.08), frameDarkMat);
-        vBar.position.set(cx + mx, 6.08, 14.51);
-        this.scene.add(vBar);
-      });
-      [-0.45, 0.45].forEach((my) => {
-        const hBar = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.07, 0.08), frameDarkMat);
-        hBar.position.set(cx, 6.08 + my, 14.51);
-        this.scene.add(hBar);
-      });
-      const lFrame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.65, 0.28), stoneMat);
-      lFrame.position.set(cx, 2.22, 14.28);
-      const lGlass = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.32, 0.14), wMat);
-      lGlass.position.set(cx, 2.22, 14.36);
-      this.scene.add(lFrame, lGlass);
-      for (let gx = -0.75; gx <= 0.75; gx += 0.3) {
-        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.36, 6), ironMat);
-        bar.position.set(cx + gx, 2.22, 14.48);
-        this.scene.add(bar);
+    // 7. Ornate Wrought-Iron Perimeter Gate & Mossy Stone Gate Piers (Z = 18.6, swung open wide so flow stays unobstructed)
+    const gateGroup = new THREE.Group();
+    [-4.2, 4.2].forEach((gx) => {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(1.05, 3.25, 1.05), stoneMat);
+      pier.position.set(gx, 1.62, 18.6);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.24, 1.28), trimWhiteMat);
+      cap.position.set(gx, 3.36, 18.6);
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), stoneMat);
+      finial.position.set(gx, 3.68, 18.6);
+      const mossSkirt = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.52, 1.12), mossMat);
+      mossSkirt.position.set(gx, 0.26, 18.6);
+      gateGroup.add(pier, cap, finial, mossSkirt);
+      // Flanking wrought-iron fence sections along perimeter
+      const wingDir = gx < 0 ? -1 : 1;
+      const fenceRailT = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.08, 0.08), ironMat);
+      fenceRailT.position.set(gx + wingDir * 5.0, 2.25, 18.6);
+      const fenceRailB = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.08, 0.08), ironMat);
+      fenceRailB.position.set(gx + wingDir * 5.0, 0.45, 18.6);
+      gateGroup.add(fenceRailT, fenceRailB);
+      for (let fx = 0.9; fx <= 9.0; fx += 0.55) {
+        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.35, 6), ironMat);
+        bar.position.set(gx + wingDir * (0.5 + fx), 1.35, 18.6);
+        const spear = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.2, 4), ironMat);
+        spear.position.set(gx + wingDir * (0.5 + fx), 2.6, 18.6);
+        gateGroup.add(bar, spear);
       }
+      // Open swung gate leaf
+      const leaf = new THREE.Group();
+      leaf.position.set(gx - wingDir * 0.52, 0, 18.6);
+      leaf.rotation.y = wingDir < 0 ? -1.3 : 1.3;
+      const leafRailT = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.08, 0.08), ironMat);
+      leafRailT.position.set(-wingDir * 1.45, 2.45, 0);
+      const leafRailB = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.08, 0.08), ironMat);
+      leafRailB.position.set(-wingDir * 1.45, 0.35, 0);
+      leaf.add(leafRailT, leafRailB);
+      for (let lx = 0.25; lx <= 2.7; lx += 0.36) {
+        const lBar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 2.55, 6), ironMat);
+        lBar.position.set(-wingDir * lx, 1.38, 0);
+        const lSpear = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.2, 4), ironMat);
+        lSpear.position.set(-wingDir * lx, 2.72, 0);
+        leaf.add(lBar, lSpear);
+      }
+      gateGroup.add(leaf);
     });
+    exteriorGroup.add(gateGroup);
+    this.scene.add(exteriorGroup);
 
-    // Motionless Elena silhouette behind 2nd-floor red capiz window
+    // Motionless Elena silhouette (repositioned between 2nd-floor red window & top of grand staircase!)
     this.upstairsElenaSilhouette = new THREE.Group();
     const silMat = new THREE.MeshStandardMaterial({ color: 0x090808, roughness: 0.95 });
     const st = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.3, 1.05, 8), silMat);
@@ -2751,36 +2987,84 @@ export class SceneManager {
       this.addCollider(id, floor, x, z, w, d);
     };
 
-    // Exterior walls (Ground + Upper shell)
+    // Exterior shell walls (stone plinth ground + weathered white clapboard upper!)
     (['ground', 'upper'] as FloorLevel[]).forEach((fl) => {
       const yb = fl === 'ground' ? 0 : 4.2;
-      addHouseWall(`${fl}_sl`, fl, -7.4, yb, 14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
-      addHouseWall(`${fl}_sr`, fl, 7.4, yb, 14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
-      addHouseWall(`${fl}_nl`, fl, -7.4, yb, -14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
-      addHouseWall(`${fl}_nr`, fl, 7.4, yb, -14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
-      addHouseWall(`${fl}_w`, fl, -13, yb, 0, 0.55, 4.0, 28, fl === 'ground' ? stoneMat : narraMat);
-      addHouseWall(`${fl}_e`, fl, 13, yb, 0, 0.55, 4.0, 28, fl === 'ground' ? stoneMat : narraMat);
+      const m = fl === 'ground' ? stoneMat : clapboardMat;
+      addHouseWall(`${fl}_sl`, fl, -7.4, yb, 14, 11.2, 4.0, 0.55, m);
+      addHouseWall(`${fl}_sr`, fl, 7.4, yb, 14, 11.2, 4.0, 0.55, m);
+      addHouseWall(`${fl}_nl`, fl, -7.4, yb, -14, 11.2, 4.0, 0.55, m);
+      addHouseWall(`${fl}_nr`, fl, 7.4, yb, -14, 11.2, 4.0, 0.55, m);
+      addHouseWall(`${fl}_w`, fl, -13, yb, 0, 0.55, 4.0, 28, m);
+      addHouseWall(`${fl}_e`, fl, 13, yb, 0, 0.55, 4.0, 28, m);
     });
 
-    // Ground & Upper partition walls
-    addHouseWall('g_w1', 'ground', -4.5, 0, 11.2, 0.35, 4.0, 5.4, narraMat);
-    addHouseWall('g_w2', 'ground', -4.5, 0, 2.0, 0.35, 4.0, 6.2, narraMat);
-    addHouseWall('g_e1', 'ground', 4.5, 0, 11.2, 0.35, 4.0, 5.4, narraMat);
-    addHouseWall('g_e2', 'ground', 4.5, 0, 2.0, 0.35, 4.0, 6.2, narraMat);
-    addHouseWall('u_w1', 'upper', -4.5, 4.2, -10.2, 0.35, 3.8, 7.2, narraMat);
-    addHouseWall('u_w2', 'upper', -4.5, 4.2, 4.5, 0.35, 3.8, 12.0, narraMat);
-    addHouseWall('u_e1', 'upper', 4.5, 4.2, -10.2, 0.35, 3.8, 7.2, narraMat);
-    addHouseWall('u_e2', 'upper', 4.5, 4.2, 4.5, 0.35, 3.8, 12.0, narraMat);
+    // Fluted wainscoting interior partition walls
+    addHouseWall('g_w1', 'ground', -4.5, 0, 11.2, 0.35, 4.0, 5.4, clapboardInteriorMat);
+    addHouseWall('g_w2', 'ground', -4.5, 0, 2.0, 0.35, 4.0, 6.2, clapboardInteriorMat);
+    addHouseWall('g_e1', 'ground', 4.5, 0, 11.2, 0.35, 4.0, 5.4, clapboardInteriorMat);
+    addHouseWall('g_e2', 'ground', 4.5, 0, 2.0, 0.35, 4.0, 6.2, clapboardInteriorMat);
+    addHouseWall('u_w1', 'upper', -4.5, 4.2, -10.2, 0.35, 3.8, 7.2, clapboardInteriorMat);
+    addHouseWall('u_w2', 'upper', -4.5, 4.2, 4.5, 0.35, 3.8, 12.0, clapboardInteriorMat);
+    addHouseWall('u_e1', 'upper', 4.5, 4.2, -10.2, 0.35, 3.8, 7.2, clapboardInteriorMat);
+    addHouseWall('u_e2', 'upper', 4.5, 4.2, 4.5, 0.35, 3.8, 12.0, clapboardInteriorMat);
 
-    // ── Ground Floor (Zaguan) Columns, Carved Bangko, Umbrella Jar & 1924 Photos ──
+    // =========================================================================
+    // GRAND FOYER (VESTIBULO): Checkered Marble, Chandelier w/ Snuffable Candles,
+    // Wilted Roses Console, Shifting 1924 Portrait & Muddy Barefoot Footprints
+    // =========================================================================
     [[-3.9, 12.0], [3.9, 12.0], [-3.9, 5.8], [3.9, 5.8]].forEach(([cx, cz]) => {
-      const colBase = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.54), stoneMat);
-      colBase.position.set(cx, 0.3, cz);
-      const colShaft = new THREE.Mesh(new THREE.BoxGeometry(0.36, 3.55, 0.36), frameDarkMat);
-      colShaft.position.set(cx, 2.32, cz);
+      const colBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.56), stoneMat);
+      colBase.position.set(cx, 0.31, cz);
+      const colShaft = new THREE.Mesh(new THREE.BoxGeometry(0.36, 3.45, 0.36), frameDarkMat);
+      colShaft.position.set(cx, 2.34, cz);
       this.scene.add(colBase, colShaft);
     });
-    // Carved wooden Bangko bench against east Zaguan wall
+
+    // Tiered Crystal & Brass Foyer Chandelier (snuffed simultaneously in Cutscene 3!)
+    const chanGroup = new THREE.Group();
+    chanGroup.position.set(0, 3.98, 6.6);
+    const chanRod = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.68, 6), brassMat);
+    chanRod.position.y = -0.34;
+    const chanRing = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.036, 8, 18), brassMat);
+    chanRing.rotation.x = Math.PI / 2;
+    chanRing.position.y = -0.78;
+    const chanHub = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 10), crystalMat);
+    chanHub.position.y = -0.92;
+    chanGroup.add(chanRod, chanRing, chanHub);
+    for (let c = 0; c < 6; c++) {
+      const ang = (c / 6) * Math.PI * 2;
+      const cx = Math.cos(ang) * 0.86;
+      const cz = Math.sin(ang) * 0.86;
+      const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.2, 6), waxMat);
+      candle.position.set(cx, -0.66, cz);
+      const flame = new THREE.Mesh(
+        new THREE.ConeGeometry(0.032, 0.1, 6),
+        new THREE.MeshBasicMaterial({ color: 0xffc864 })
+      );
+      flame.position.set(cx, -0.52, cz);
+      this.foyerCandleFlames.push(flame);
+      const drop = new THREE.Mesh(new THREE.OctahedronGeometry(0.048, 0), crystalMat);
+      drop.position.set(cx * 0.88, -0.9, cz * 0.88);
+      chanGroup.add(candle, flame, drop);
+    }
+    this.scene.add(chanGroup);
+    const chanLight = new THREE.PointLight(0xffb458, 2.2, 13, 1.8);
+    chanLight.position.set(0, 3.35, 6.6);
+    this.scene.add(chanLight);
+    this.foyerCandleLights.push(chanLight);
+
+    // Wilted white roses console pedestal & carved Bangko bench in foyer
+    const consolePed = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.92, 0.48), narraMat);
+    consolePed.position.set(-3.75, 0.46, 6.2);
+    const vase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.34, 10), crystalMat);
+    vase.position.set(-3.75, 1.09, 6.2);
+    for (let r = 0; r < 5; r++) {
+      const rose = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 6), new THREE.MeshStandardMaterial({ color: 0xbfb5a2, roughness: 0.9 }));
+      rose.position.set(-3.75 + (r - 2) * 0.06, 1.28 + (r % 2) * 0.04, 6.2 + (r % 2 - 0.5) * 0.05);
+      this.scene.add(rose);
+    }
+    this.scene.add(consolePed, vase);
     const bangko = new THREE.Group();
     bangko.position.set(3.7, 0, 10.6);
     bangko.rotation.y = -Math.PI / 2;
@@ -2795,7 +3079,8 @@ export class SceneManager {
     bangko.add(bSeat, bBack, bLegL, bLegR);
     groundToSurface(bangko, 0.07);
     this.scene.add(bangko);
-    // Porcelain blue-white umbrella jar beside front door
+
+    // Porcelain umbrella jar + floor candelabra beside front entrance
     const uJar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.18, 0.14, 0.62, 12),
       new THREE.MeshStandardMaterial({ color: 0xbac7d4, roughness: 0.22, metalness: 0.1 })
@@ -2805,8 +3090,18 @@ export class SceneManager {
     umbrellaShaft.position.set(-2.32, 0.68, 12.82);
     umbrellaShaft.rotation.z = 0.18;
     this.scene.add(uJar, umbrellaShaft);
+    [[-1.8, 9.2], [1.8, 9.2]].forEach(([fx, fz]) => {
+      const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.14, 1.15, 8), brassMat);
+      stand.position.set(fx, 0.58, fz);
+      const wax = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.035, 0.24, 6), waxMat);
+      wax.position.set(fx, 1.26, fz);
+      const fl = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.1, 6), new THREE.MeshBasicMaterial({ color: 0xffc864 }));
+      fl.position.set(fx, 1.43, fz);
+      this.foyerCandleFlames.push(fl);
+      this.scene.add(stand, wax, fl);
+    });
 
-    // ── Grand Staircase (Hagdanan): 14 Real Stepped Treads/Risers, Stringers, Turned Balusters & Newel Posts ──
+    // ── Grand Staircase (Hagdanan) with Crimson Runner & Wet Muddy Barefoot Footprints ──
     const stairGroup = new THREE.Group();
     const numSteps = 14;
     const zStart = 1.5;
@@ -2821,15 +3116,22 @@ export class SceneManager {
       const tread = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.07, stepDepth + 0.08), narraMat);
       tread.position.set(3.1, sy + stepRise, sz);
       tread.receiveShadow = true;
-      stairGroup.add(riser, tread);
-      // Turned balusters on both sides of each step
+      const runnerTread = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.015, stepDepth + 0.08), crimsonRunnerMat);
+      runnerTread.position.set(3.1, sy + stepRise + 0.042, sz);
+      const runnerRiser = new THREE.Mesh(new THREE.BoxGeometry(1.18, stepRise, 0.015), crimsonRunnerMat);
+      runnerRiser.position.set(3.1, sy + stepRise / 2, sz + stepDepth / 2 + 0.005);
+      stairGroup.add(riser, tread, runnerTread, runnerRiser);
+      // Barefoot muddy footprints ascending the runner!
+      const print = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.24), mudPrintMat);
+      print.rotation.x = -Math.PI / 2;
+      print.position.set(3.1 + (i % 2 === 0 ? -0.14 : 0.14), sy + stepRise + 0.056, sz);
+      stairGroup.add(print);
       [1.92, 4.28].forEach((bx) => {
         const bal = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.96, 6), frameDarkMat);
         bal.position.set(bx, sy + stepRise + 0.48, sz);
         stairGroup.add(bal);
       });
     }
-    // Twin sloped narra stringers & handrails
     const rampAngle = Math.atan2(4.2, 8.0);
     const rampLen = Math.hypot(4.2, 8.0);
     [1.92, 4.28].forEach((sx) => {
@@ -2841,7 +3143,6 @@ export class SceneManager {
       rail.rotation.x = rampAngle;
       stairGroup.add(stringer, rail);
     });
-    // Brass-capped square newel posts at bottom & top landing
     [[1.92, 0, 1.55], [4.28, 0, 1.55], [1.92, 4.2, -6.5], [4.28, 4.2, -6.5]].forEach(([nx, ny, nz]) => {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.18, 0.22), frameDarkMat);
       post.position.set(nx, ny + 0.59, nz);
@@ -2849,9 +3150,17 @@ export class SceneManager {
       cap.position.set(nx, ny + 1.24, nz);
       stairGroup.add(post, cap);
     });
+    // Trail of muddy footprints across marble foyer floor leading right to the stair base
+    for (let fp = 0; fp < 6; fp++) {
+      const print = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 0.26), mudPrintMat);
+      print.rotation.x = -Math.PI / 2;
+      print.position.set(2.85 + (fp % 2 === 0 ? -0.14 : 0.14) - fp * 0.22, 0.088, 2.2 + fp * 0.72);
+      print.rotation.z = -0.25;
+      stairGroup.add(print);
+    }
     this.scene.add(stairGroup);
 
-    // Grand Staircase Wrought-Iron Gate (keeps Mesh root for smooth open damp!)
+    // Grand Staircase Wrought-Iron Gate (keeps Mesh root for smooth open damp)
     this.stairGateMesh = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 0.14), ironMat);
     this.stairGateMesh.position.set(3.1, 1.1, 1.5);
     this.scene.add(this.stairGateMesh);
@@ -2886,45 +3195,30 @@ export class SceneManager {
     [this.frontDoorLeft, this.frontDoorRight] = buildDoubleDoor(14, 'front_door');
     [this.rearDoorLeft, this.rearDoorRight] = buildDoubleDoor(-14, 'rear_door');
 
-    // Scratched-out 1924 Founding Portrait in Grand Sala
-    const pCanvas = document.createElement('canvas');
-    pCanvas.width = 192;
-    pCanvas.height = 240;
-    const pctx = pCanvas.getContext('2d');
-    if (pctx) {
-      pctx.fillStyle = '#2c2218';
-      pctx.fillRect(0, 0, 192, 240);
-      pctx.fillStyle = '#5e4c38';
-      pctx.fillRect(14, 14, 164, 212);
-      pctx.fillStyle = '#1e1610';
-      pctx.beginPath();
-      pctx.ellipse(66, 94, 18, 22, 0, 0, Math.PI * 2);
-      pctx.ellipse(126, 96, 18, 22, 0, 0, Math.PI * 2);
-      pctx.fill();
-      pctx.fillRect(42, 118, 48, 96);
-      pctx.fillRect(102, 120, 48, 94);
-      pctx.strokeStyle = '#070606';
-      pctx.lineWidth = 5;
-      for (let s = 0; s < 5; s++) {
-        pctx.beginPath();
-        pctx.moveTo(106 + s * 6, 72);
-        pctx.lineTo(148 - s * 3, 122);
-        pctx.stroke();
-      }
-    }
-    const pTex = new THREE.CanvasTexture(pCanvas);
-    pTex.colorSpace = THREE.SRGBColorSpace;
-    const portraitFrame = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.48, 1.18), brassMat);
+    // Shifting 1924 Founding Portrait (gains +1 shadowed silhouette behind family per crest placed!)
+    this.shiftingPortraitCanvas = document.createElement('canvas');
+    this.shiftingPortraitCanvas.width = 256;
+    this.shiftingPortraitCanvas.height = 320;
+    this.shiftingPortraitTex = new THREE.CanvasTexture(this.shiftingPortraitCanvas);
+    this.shiftingPortraitTex.colorSpace = THREE.SRGBColorSpace;
+    this.shiftingPortraitCrestsDrawn = -1;
+    this.redrawShiftingPortrait(0);
+    const portraitFrame = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.56, 1.24), brassMat);
     portraitFrame.position.set(-4.3, 2.2, 2.4);
-    const portrait = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.35), new THREE.MeshStandardMaterial({ map: pTex, roughness: 0.88 }));
+    const portrait = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.08, 1.38),
+      new THREE.MeshStandardMaterial({ map: this.shiftingPortraitTex, roughness: 0.85 })
+    );
     portrait.rotation.y = Math.PI / 2;
     portrait.position.set(-4.25, 2.2, 2.4);
     this.scene.add(portraitFrame, portrait);
-    // Additional framed 1924 town photographs along ground corridor
     [6.8, -0.5].forEach((fz) => {
-      const f = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.92), frameDarkMat);
+      const f = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.92), brassMat);
       f.position.set(4.3, 2.15, fz);
-      const img = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.58), new THREE.MeshStandardMaterial({ map: this.textures.newspaperPage, roughness: 0.86 }));
+      const img = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.8, 0.58),
+        new THREE.MeshStandardMaterial({ map: this.textures.newspaperPage, roughness: 0.86 })
+      );
       img.rotation.y = -Math.PI / 2;
       img.position.set(4.26, 2.15, fz);
       this.scene.add(f, img);
@@ -2934,33 +3228,47 @@ export class SceneManager {
       kind: 'founding_portrait',
       floor: 'ground',
       label: 'Examine 1924 Founding Portrait',
-      subtext: 'Cruz · Mendoza · Bautista — Sun, Crescent & Crossed Key slots',
+      subtext: 'Cruz · Mendoza · Bautista — count the silhouettes behind them',
       position: new THREE.Vector3(-3.6, 1.5, 2.4),
       radius: 2.8,
       mesh: portrait,
     });
 
-    // ── Ground Floor Komedor (Dining Room): 8-Seater Table, Lace Runner, Chairs (one askew), Candelabra & Paminggalan ──
+    // ── Komedor (Dining Hall, West Ground Wing): 10-Seater Banquet Table, Silverware, Dripping Candles & Paminggalan ──
     const diningGroup = new THREE.Group();
-    const diningTable = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.12, 1.5), narraMat);
+    const diningTable = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.12, 1.6), narraMat);
     diningTable.position.set(-8.8, 0.88, 7.2);
     diningTable.castShadow = !this.isSoftwareGl;
     diningTable.receiveShadow = true;
-    const runner = new THREE.Mesh(new THREE.BoxGeometry(2.76, 0.025, 0.44), laceMat);
+    const runner = new THREE.Mesh(new THREE.BoxGeometry(3.26, 0.025, 0.46), laceMat);
     runner.position.set(-8.8, 0.95, 7.2);
-    [[-9.95, 6.62], [-9.95, 7.78], [-7.65, 6.62], [-7.65, 7.78]].forEach(([lx, lz]) => {
+    [[-10.2, 6.58], [-10.2, 7.82], [-7.4, 6.58], [-7.4, 7.82]].forEach(([lx, lz]) => {
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.84, 0.14), frameDarkMat);
       leg.position.set(lx, 0.42, lz);
       diningGroup.add(leg);
     });
-    // Antique dining chairs around table (one knocked askew!)
-    [[-9.55, 6.08, 0], [-8.8, 6.08, 0], [-8.05, 6.08, 0], [-9.55, 8.32, Math.PI], [-8.8, 8.32, Math.PI + 0.35], [-8.05, 8.32, Math.PI]].forEach(([cx, cz, ry], idx) => {
+    // Plates & silverware across banquet table (untouched wedding dinner!)
+    [-9.9, -9.2, -8.4, -7.7].forEach((px) => {
+      [-0.48, 0.48].forEach((pz) => {
+        const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.025, 12), laceMat);
+        plate.position.set(px, 0.96, 7.2 + pz);
+        const fork = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.01, 0.18), silverMat);
+        fork.position.set(px - 0.19, 0.96, 7.2 + pz);
+        diningGroup.add(plate, fork);
+      });
+    });
+    // 10 chairs (head + tail + 4 per side; one knocked over)
+    [
+      [-9.85, 6.02, 0], [-9.15, 6.02, 0], [-8.45, 6.02, 0], [-7.75, 6.02, 0],
+      [-9.85, 8.38, Math.PI], [-9.15, 8.38, Math.PI + 0.3], [-8.45, 8.38, Math.PI], [-7.75, 8.38, Math.PI],
+      [-10.82, 7.2, Math.PI / 2], [-6.78, 7.2, -Math.PI / 2],
+    ].forEach(([cx, cz, ry], idx) => {
       const chair = new THREE.Group();
       chair.position.set(cx, 0, cz);
       chair.rotation.y = ry;
-      if (idx === 4) {
-        chair.rotation.z = 1.15;
-        chair.position.set(cx + 0.25, 0.24, cz + 0.25);
+      if (idx === 5) {
+        chair.rotation.z = 1.18;
+        chair.position.set(cx + 0.22, 0.24, cz + 0.28);
       }
       const s = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.42), solihiyaMat);
       s.position.y = 0.48;
@@ -2969,17 +3277,22 @@ export class SceneManager {
       chair.add(s, b);
       diningGroup.add(chair);
     });
-    // Brass candelabra & cold rice pot with circling dark moths
-    const candStem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.08, 0.34, 8), brassMat);
-    candStem.position.set(-9.65, 1.11, 7.2);
+    // Brass candelabra with dripping half-melted white candles + warm kaldero rice pot (Amulet #1 inside at [-8.8,1.24,7.2])
+    const candStem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.09, 0.36, 8), brassMat);
+    candStem.position.set(-9.7, 1.12, 7.2);
+    [-0.14, 0, 0.14].forEach((cz) => {
+      const cw = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.18, 6), waxMat);
+      cw.position.set(-9.7, 1.36, 7.2 + cz);
+      diningGroup.add(cw);
+    });
     const ricePot = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.18, 0.24, 12),
-      new THREE.MeshStandardMaterial({ color: 0x3b352f, roughness: 0.72 })
+      new THREE.CylinderGeometry(0.28, 0.19, 0.26, 12),
+      new THREE.MeshStandardMaterial({ color: 0x3a322b, roughness: 0.68, metalness: 0.4 })
     );
-    ricePot.position.set(-8.8, 1.06, 7.2);
-    // Glass-front Paminggalan China Cabinet along west wall (clear of kitchen windowsill at z=9.6)
-    const pamBody = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.25, 1.9), narraMat);
-    pamBody.position.set(-12.25, 1.12, 5.4);
+    ricePot.position.set(-8.8, 1.07, 7.2);
+    // Paminggalan China Cabinet along west wall (at z=5.4, clear of sampaguita_kitchen at z=9.6!)
+    const pamBody = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.28, 1.92), narraMat);
+    pamBody.position.set(-12.25, 1.14, 5.4);
     const pamGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.62, 1.05), glassMat);
     pamGlass.rotation.y = Math.PI / 2;
     pamGlass.position.set(-11.92, 1.62, 5.4);
@@ -2991,7 +3304,7 @@ export class SceneManager {
     }
     diningGroup.add(diningTable, runner, candStem, ricePot, pamBody, pamGlass);
     this.scene.add(diningGroup);
-    this.addCollider('dining_table', 'ground', -8.8, 7.2, 2.6, 1.5);
+    this.addCollider('dining_table', 'ground', -8.8, 7.2, 3.1, 1.6);
 
     const mothPos = new Float32Array(20 * 3);
     for (let i = 0; i < 20; i++) {
@@ -3005,54 +3318,127 @@ export class SceneManager {
     this.mothPoints = new THREE.Points(mothGeo, new THREE.PointsMaterial({ color: 0x161412, size: 0.08 }));
     this.scene.add(this.mothPoints);
 
-    // Servant's Pantry Table (East Wing Ground Floor: 9.2, 0, 8.2 — top y = 0.90 for Brass Crest!)
+    // ── Kusina & Servant's Pantry (East Ground Wing): Butcher-block Table, Banga Jars, Hanging Copper Pots, Brick Hearth & Chalk Tally Marks ──
     const pantryTable = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 1.2), narraMat);
-    pantryTable.position.set(9.2, 0.45, 8.2);
+    pantryTable.position.set(9.2, 0.45, 8.2); // top y = 0.90 for Brass Crest!
     this.scene.add(pantryTable);
+    // Floor-to-ceiling pantry shelves stocked with clay banga jars & stacked bowls
+    const pantryShelf = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.3, 0.46), narraMat);
+    pantryShelf.position.set(9.2, 1.15, 13.3);
+    this.scene.add(pantryShelf);
+    [-1.0, -0.35, 0.35, 1.0].forEach((ox, ji) => {
+      const jar = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 10), copperMat);
+      jar.scale.set(1, 1.15, 1);
+      jar.position.set(9.2 + ox, ji % 2 === 0 ? 1.48 : 0.88, 13.22);
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.09, 0.12, 10), laceMat);
+      bowl.position.set(9.2 + ox, 2.02, 13.22);
+      this.scene.add(jar, bowl);
+    });
+    // Hanging copper pots rack over the butcher-block table
+    const potRack = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.06, 0.08), ironMat);
+    potRack.position.set(9.2, 2.75, 8.2);
+    this.scene.add(potRack);
+    [-0.65, -0.22, 0.22, 0.65].forEach((px, pi) => {
+      const hook = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.32, 6), ironMat);
+      hook.position.set(9.2 + px, 2.58, 8.2);
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.12 + (pi % 2) * 0.04, 0.14, 0.18, 10), copperMat);
+      pot.position.set(9.2 + px, 2.34, 8.2);
+      this.scene.add(hook, pot);
+    });
+    // Narrow brick hearth against east wall
+    const hearth = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.4, 1.85), stoneMat);
+    hearth.position.set(12.25, 0.7, 10.6);
+    const hearthFire = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.32, 0.72), new THREE.MeshBasicMaterial({ color: 0x3b1a0e }));
+    hearthFire.position.set(11.82, 0.45, 10.6);
+    this.scene.add(hearth, hearthFire);
+    // Scratched chalk tally marks behind the pantry doorway
+    const tallyCanvas = document.createElement('canvas');
+    tallyCanvas.width = 128;
+    tallyCanvas.height = 128;
+    const tc = tallyCanvas.getContext('2d');
+    if (tc) {
+      tc.fillStyle = '#1f1711';
+      tc.fillRect(0, 0, 128, 128);
+      tc.strokeStyle = '#d4ccb8';
+      tc.lineWidth = 3;
+      for (let grp = 0; grp < 3; grp++) {
+        for (let l = 0; l < 4; l++) {
+          tc.beginPath();
+          tc.moveTo(16 + grp * 36 + l * 6, 30);
+          tc.lineTo(14 + grp * 36 + l * 6, 78);
+          tc.stroke();
+        }
+        tc.beginPath();
+        tc.moveTo(12 + grp * 36, 68);
+        tc.lineTo(40 + grp * 36, 36);
+        tc.stroke();
+      }
+      tc.font = 'bold 14px monospace';
+      tc.fillStyle = '#d4ccb8';
+      tc.fillText('1924', 44, 108);
+    }
+    const tallyTex = new THREE.CanvasTexture(tallyCanvas);
+    tallyTex.colorSpace = THREE.SRGBColorSpace;
+    const tallyBoard = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.72), new THREE.MeshStandardMaterial({ map: tallyTex, roughness: 0.9 }));
+    tallyBoard.rotation.y = Math.PI / 2;
+    tallyBoard.position.set(4.69, 1.48, 10.4);
+    this.scene.add(tallyBoard);
 
-    // ── Upper Floor Sala (Living Room): Solihiya Rattan Set, Glass Coffee Table, Grandfather Clock (3:00 AM) & Biombo ──
+    // ── Upper Floor Parlor / Sala: Tufted Velvet Sofa & Wingbacks, Persian Rug, Bookshelves, Tattered Drapes & 3:00 AM Clock ──
     const salaGroup = new THREE.Group();
     const salaY = 4.21;
-    // Woven runner rug
-    const rug = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.6, 4.2),
-      new THREE.MeshStandardMaterial({ color: 0x5c231c, roughness: 0.95 })
-    );
+    const rug = new THREE.Mesh(new THREE.PlaneGeometry(6.0, 4.6), persianRugMat);
     rug.rotation.x = -Math.PI / 2;
     rug.position.set(0, salaY + 0.02, 7.6);
     salaGroup.add(rug);
-    // Helper to build a solihiya rattan sofa or armchair
-    const addRattanSeat = (x: number, z: number, ry: number, width: number) => {
+    const addVelvetSeat = (x: number, z: number, ry: number, width: number) => {
       const seat = new THREE.Group();
       seat.position.set(x, salaY, z);
       seat.rotation.y = ry;
-      const base = new THREE.Mesh(new THREE.BoxGeometry(width, 0.14, 0.72), narraMat);
-      base.position.y = 0.36;
-      const cush = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.12, 0.64), cushionMat);
-      cush.position.y = 0.49;
-      const back = new THREE.Mesh(new THREE.BoxGeometry(width - 0.1, 0.56, 0.08), solihiyaMat);
-      back.position.set(0, 0.76, -0.3);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(width, 0.34, 0.74), narraMat);
+      base.position.y = 0.24;
+      const cush = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.14, 0.66), velvetMat);
+      cush.position.y = 0.46;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(width - 0.08, 0.72, 0.14), velvetMat);
+      back.position.set(0, 0.8, -0.3);
       [-width / 2 + 0.06, width / 2 - 0.06].forEach((ax) => {
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.44, 0.7), narraMat);
-        arm.position.set(ax, 0.52, 0);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.48, 0.72), velvetMat);
+        arm.position.set(ax, 0.56, 0);
         seat.add(arm);
       });
       seat.add(base, cush, back);
       salaGroup.add(seat);
     };
-    addRattanSeat(0, 5.8, 0, 2.25); // 3-seater sofa
-    addRattanSeat(-2.05, 7.6, Math.PI / 2, 0.92); // armchair W
-    addRattanSeat(2.05, 7.6, -Math.PI / 2, 0.92); // armchair E
-    // Glass-topped coffee table with lace doily & ceramic tea set
-    const ctFrame = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.46, 0.75), frameDarkMat);
-    ctFrame.position.set(0, salaY + 0.23, 7.6);
-    const ctGlass = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.04, 0.82), glassMat);
-    ctGlass.position.set(0, salaY + 0.48, 7.6);
-    const doily = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.015, 16), laceMat);
-    doily.position.set(0, salaY + 0.51, 7.6);
-    const teapot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), laceMat);
-    teapot.position.set(-0.08, salaY + 0.58, 7.6);
-    salaGroup.add(ctFrame, ctGlass, doily, teapot);
+    addVelvetSeat(0, 5.7, 0, 2.3);
+    addVelvetSeat(-2.15, 7.6, Math.PI / 2, 0.96);
+    addVelvetSeat(2.15, 7.6, -Math.PI / 2, 0.96);
+    // Mahogany coffee table with tarnished silver tea service & candelabra
+    const ctTop = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.08, 0.82), narraMat);
+    ctTop.position.set(0, salaY + 0.48, 7.6);
+    const ctPed = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.44, 0.64), frameDarkMat);
+    ctPed.position.set(0, salaY + 0.22, 7.6);
+    const teaTray = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.26, 0.025, 14), silverMat);
+    teaTray.position.set(0, salaY + 0.535, 7.6);
+    const teapot = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), silverMat);
+    teapot.position.set(-0.08, salaY + 0.62, 7.6);
+    const cHolder = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.075, 0.28, 8), brassMat);
+    cHolder.position.set(0.42, salaY + 0.66, 7.6);
+    salaGroup.add(ctTop, ctPed, teaTray, teapot, cHolder);
+    // Floor-to-ceiling Victorian bookshelves along upper Sala partition walls
+    [-2.5, 2.5].forEach((bx) => {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.9, 3.2, 0.44), frameDarkMat);
+      shelf.position.set(bx, salaY + 1.6, 13.45);
+      const bookFace = new THREE.Mesh(new THREE.PlaneGeometry(1.74, 2.95), booksMat);
+      bookFace.rotation.y = Math.PI;
+      bookFace.position.set(bx, salaY + 1.6, 13.22);
+      salaGroup.add(shelf, bookFace);
+    });
+    // Heavy tattered velvet drapes flanking upper facade windows
+    [-3.6, -1.6, 1.6, 3.6].forEach((dx) => {
+      const drape = new THREE.Mesh(new THREE.BoxGeometry(0.42, 3.1, 0.14), velvetMat);
+      drape.position.set(dx, salaY + 1.65, 13.6);
+      salaGroup.add(drape);
+    });
     // Stopped Grandfather Clock (3:00 AM dial!)
     const clkC = document.createElement('canvas');
     clkC.width = 128;
@@ -3068,9 +3454,9 @@ export class SceneManager {
       ck.stroke();
       ck.beginPath();
       ck.moveTo(64, 64);
-      ck.lineTo(64, 24); // hour 12 / minute 00
+      ck.lineTo(64, 24);
       ck.moveTo(64, 64);
-      ck.lineTo(96, 64); // 3:00 AM!
+      ck.lineTo(96, 64);
       ck.stroke();
     }
     const clkTex = new THREE.CanvasTexture(clkC);
@@ -3093,26 +3479,38 @@ export class SceneManager {
     }
     this.scene.add(salaGroup);
 
-    // ── Upper Floor Cuarto (Master Bedroom, NE): 4-Poster Narra Bed with Kulambo Netting, Rocking Chair & Tokador Vanity ──
+    // 2nd-floor portrait gallery lining the upper hallway walls
+    [-8.5, -4.5, 0.5, 4.5].forEach((pz, pi) => {
+      const gFrame = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.1, 0.86), brassMat);
+      gFrame.position.set(-4.3, salaY + 1.85, pz);
+      const gArt = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.74, 0.96),
+        new THREE.MeshStandardMaterial({ color: pi % 2 === 0 ? 0x261f1a : 0x1e2022, roughness: 0.88 })
+      );
+      gArt.rotation.y = Math.PI / 2;
+      gArt.position.set(-4.26, salaY + 1.85, pz);
+      this.scene.add(gFrame, gArt);
+    });
+
+    // ── Upper Floor Cuarto (Master Bedroom, NE): 4-Poster Bed w/ Ragged Kulambo, Crib, Tokador & Rocking Chair ──
     const bedGroup = new THREE.Group();
     bedGroup.position.set(11.0, salaY, -11.6);
     const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.42, 2.45), narraMat);
     bedFrame.position.y = 0.42;
     const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.24, 2.28), laceMat);
     mattress.position.y = 0.72;
-    const quilt = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.14, 1.55), new THREE.MeshStandardMaterial({ color: 0x5c2e2c, roughness: 0.92 }));
+    const quilt = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.14, 1.55), velvetMat);
     quilt.position.set(0, 0.85, 0.32);
     [[-1.02, -1.16], [1.02, -1.16], [-1.02, 1.16], [1.02, 1.16]].forEach(([px, pz]) => {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 2.35, 8), frameDarkMat);
       post.position.set(px, 1.18, pz);
       bedGroup.add(post);
     });
-    // Translucent draped mosquito netting (kulambo)
     const kulamboMat = new THREE.MeshStandardMaterial({
-      color: 0xe6e0d4,
+      color: 0xd9cfba,
       transparent: true,
-      opacity: 0.26,
-      roughness: 0.95,
+      opacity: 0.3,
+      roughness: 0.96,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -3124,14 +3522,34 @@ export class SceneManager {
     bedGroup.add(bedFrame, mattress, quilt, kBack, kSide);
     this.scene.add(bedGroup);
 
-    // Tokador Vanity desk with mirror & tiny glass bottles beside bed (top at y = 5.10 for Amulet #2!)
+    // Antique wooden baby crib tucked beside the master bedroom corner
+    const crib = new THREE.Group();
+    crib.position.set(6.4, salaY, -12.4);
+    const cribBase = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.12, 0.72), frameDarkMat);
+    cribBase.position.y = 0.38;
+    const cribPad = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.08, 0.64), laceMat);
+    cribPad.position.y = 0.48;
+    for (let sx = -0.52; sx <= 0.52; sx += 0.17) {
+      [-0.34, 0.34].forEach((sz) => {
+        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.65, 6), frameDarkMat);
+        bar.position.set(sx, 0.72, sz);
+        crib.add(bar);
+      });
+    }
+    crib.add(cribBase, cribPad);
+    this.scene.add(crib);
+
+    // Tokador Vanity desk with cracked mirror (top at y = 5.10 for Amulet #2!)
     const tokador = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.88, 0.62), narraMat);
     tokador.position.set(8.8, 4.65, -9.8);
     const tokMirror = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.78, 0.06), glassMat);
     tokMirror.position.set(8.8, 5.5, -10.06);
-    this.scene.add(tokador, tokMirror);
+    const crackLine = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.68, 0.02), frameDarkMat);
+    crackLine.position.set(8.84, 5.48, -10.02);
+    crackLine.rotation.z = 0.38;
+    this.scene.add(tokador, tokMirror, crackLine);
 
-    // Master Bedroom Rocking Chair + Elena's Wedding Veil (Y = 4.2)
+    // Master Bedroom Rocking Chair + Elena's Torn Wedding Veil (Y = 4.2)
     this.rockingChairGroup = new THREE.Group();
     this.rockingChairGroup.position.set(9.5, 4.22, -5.8);
     this.rockingChairGroup.rotation.y = -Math.PI / 2.6;
@@ -3141,7 +3559,7 @@ export class SceneManager {
     cBack.position.set(0, 0.98, -0.32);
     const veil = new THREE.Mesh(
       new THREE.PlaneGeometry(0.68, 1.15, 2, 3),
-      new THREE.MeshStandardMaterial({ color: 0x7d776b, roughness: 0.94, side: THREE.DoubleSide })
+      new THREE.MeshStandardMaterial({ color: 0x8a8275, roughness: 0.94, side: THREE.DoubleSide })
     );
     veil.position.set(0, 0.95, -0.22);
     veil.rotation.x = -0.22;
@@ -3156,7 +3574,7 @@ export class SceneManager {
     [-1.95, -1.6, -1.25].forEach((sx, si) => {
       const santo = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, si === 1 ? 0.58 : 0.42, 8), frameDarkMat);
       santo.position.set(sx, salaY + 1.66, -13.48);
-      const cand = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.16, 6), laceMat);
+      const cand = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.16, 6), waxMat);
       cand.position.set(sx + 0.1, salaY + 1.48, -13.24);
       this.scene.add(santo, cand);
     });
@@ -3164,9 +3582,14 @@ export class SceneManager {
 
     const studyDesk = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.9, 0.95), narraMat);
     studyDesk.position.set(-9.4, 4.65, -5.8);
+    const studyShelf = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.8, 0.42), frameDarkMat);
+    studyShelf.position.set(-12.35, salaY + 1.4, -10.8);
+    const studyBooks = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 2.5), booksMat);
+    studyBooks.rotation.y = Math.PI / 2;
+    studyBooks.position.set(-12.13, salaY + 1.4, -10.8);
     const plaqueMesh = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.42, 0.12), brassMat);
     plaqueMesh.position.set(-9.4, 5.5, -6.15);
-    this.scene.add(studyDesk, plaqueMesh);
+    this.scene.add(studyDesk, studyShelf, studyBooks, plaqueMesh);
     this.interactables.push({
       id: 'study_plaque',
       kind: 'study_plaque',
@@ -3183,15 +3606,13 @@ export class SceneManager {
     casePed.position.set(0, 4.66, 11.4);
     this.scene.add(casePed);
 
-    // ── Basement / Silong Cellar Alcove: Timber Joists, Wine Rack, Crates, Bricked Arch, Oracion Altar & Busted Window ──
+    // ── Basement / Silong Cellar Alcove: Timber Joists, Wine Rack, Crates, Oracion Altar & Busted Window ──
     const cellarGroup = new THREE.Group();
-    // Overhead dark timber floor joists across Silong alcove
     for (let jz = -13.2; jz <= -7.2; jz += 1.45) {
       const joist = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.22, 0.18), frameDarkMat);
       joist.position.set(-1.4, 3.88, jz);
       cellarGroup.add(joist);
     }
-    // Dusty wooden crates & horizontal wine storage rack flanking Oracion Altar
     const cCr1 = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.72, 0.85), narraMat);
     cCr1.position.set(-3.7, 0.42, -12.6);
     const cCr2 = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.68), narraMat);
@@ -3201,7 +3622,6 @@ export class SceneManager {
     cellarGroup.add(cCr1, cCr2, rack);
     this.scene.add(cellarGroup);
 
-    // Busted barred cellar window escape hatch (Act III -> IV)
     const cellarWinFrame = new THREE.Mesh(
       new THREE.BoxGeometry(1.5, 0.95, 0.28),
       new THREE.MeshStandardMaterial({ color: 0x1d2530, roughness: 0.4, metalness: 0.45 })
@@ -3211,7 +3631,7 @@ export class SceneManager {
     for (let bx = -0.5; bx <= 0.5; bx += 0.25) {
       const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.9, 6), ironMat);
       bar.position.set(bx, -1.55, -13.48);
-      if (bx === 0) bar.rotation.z = 0.45; // bent outward bar!
+      if (bx === 0) bar.rotation.z = 0.45;
       this.scene.add(bar);
     }
     this.interactables.push({
@@ -3225,7 +3645,6 @@ export class SceneManager {
       mesh: cellarWinFrame,
     });
 
-    // Basement Trapdoor Gate
     this.trapdoorMesh = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 0.16), ironMat);
     this.trapdoorMesh.position.set(-1.4, 1.1, -6.5);
     this.scene.add(this.trapdoorMesh);
@@ -3241,7 +3660,6 @@ export class SceneManager {
       mesh: this.trapdoorMesh,
     });
 
-    // Carved Stone Oracion Altar (X: -1.4, Z: -10.8) + brass dial plaque
     const altarGroup = new THREE.Group();
     altarGroup.position.set(-1.4, 0, -10.8);
     const altarBase = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.18, 1.45), stoneMat);
@@ -3269,7 +3687,6 @@ export class SceneManager {
       mesh: altarGroup,
     });
 
-    // Lola's Final Letter / Scroll (revealed after altar consecrated)
     const scrollGroup = new THREE.Group();
     scrollGroup.position.set(-1.4, 1.22, -10.65);
     const scrollRoll = new THREE.Mesh(
@@ -3292,7 +3709,7 @@ export class SceneManager {
       hiddenUntilUnlocked: true,
     });
 
-    // 5 Carved Narra Aparador Hiding Wardrobes (crown molding, twin doors, louver trim & brass pulls!)
+    // 5 Carved Narra Aparador Hiding Wardrobes
     const aparadorDefs: { id: string; floor: FloorLevel; x: number; y: number; z: number; rotY: number }[] = [
       { id: 'ap_sala', floor: 'ground', x: -3.7, y: 0, z: 10.6, rotY: Math.PI / 2 },
       { id: 'ap_dining', floor: 'ground', x: -12.1, y: 0, z: 6.2, rotY: Math.PI / 2 },
@@ -4199,8 +4616,34 @@ export class SceneManager {
     this.falseVictoryChecked = false;
     this.zaguanLockTriggered = false;
     this.wellVoiceTimer = 0;
+    this.cutsceneMgr.reset();
+    this.cutsceneIntroDone = false;
+    this.cutsceneRedWinDone = false;
+    this.cutsceneMemDone = false;
+    this.cutsceneBaleteDone = false;
+    this.jeepneyDeparted = false;
+    this.jeepneyDepartZ = 53.3;
+    this.foyerCandlesSnuffed = false;
+    this.laperalRedWindowMats.forEach((m) => {
+      m.emissiveIntensity = 0.0;
+    });
+    this.foyerCandleFlames.forEach((f) => {
+      f.visible = true;
+    });
+    this.foyerCandleLights.forEach((l) => {
+      l.intensity = 2.2;
+    });
+    if (this.jeepneyGroup) {
+      this.jeepneyGroup.visible = true;
+      this.jeepneyGroup.position.set(0.0, 0.03, 78.0);
+      this.jeepneyGroup.rotation.y = Math.PI;
+    }
     if (this.jeepneyHeadlightMat) this.jeepneyHeadlightMat.color.setHex(0xffdf99);
+    if (this.jeepneyTaillightMat) this.jeepneyTaillightMat.color.setHex(0xef4444);
     if (this.jeepneyBeamLight) this.jeepneyBeamLight.intensity = 8.5;
+    const jeepCol = this.colliders.find((x) => x.id === 'stalled_jeepney');
+    if (jeepCol) jeepCol.enabled = true;
+    this.redrawShiftingPortrait(0);
     if (this.bridgeFloodMesh) this.bridgeFloodMesh.position.y = -0.45;
     if (this.falseVictoryFloodMesh) this.falseVictoryFloodMesh.position.y = -0.45;
     this.chapelCandleFlames.forEach((f) => {
@@ -4245,12 +4688,12 @@ export class SceneManager {
     });
 
     this.syncProgressToWorld(params.progress);
+    this.triggerCutscene('intro_ride');
     this.requestPointerLock();
   }
 
   private applySeededItemShuffle(seed: number): void {
     const rng = createSeededRng(seed);
-    // Shuffle positions among the 3 Sampaguita nodes so every run plays differently!
     const sampNodes = this.interactables.filter((n) => n.kind === 'sampaguita');
     const sampPos = sampNodes.map((n) => n.position.clone());
     for (let i = sampPos.length - 1; i > 0; i--) {
@@ -4261,7 +4704,6 @@ export class SceneManager {
       n.position.copy(sampPos[idx]);
       n.mesh.position.copy(sampPos[idx]);
     });
-    // Shuffle decoy/relic glows slightly along safe verified spots
     const amuNodes = this.interactables.filter((n) => n.kind === 'amulet' && !n.isFake);
     const amuFloorsMatch = amuNodes.every((n) => n.floor === 'upper');
     if (amuFloorsMatch && amuNodes.length >= 2) {
@@ -4277,6 +4719,201 @@ export class SceneManager {
     }
   }
 
+  public playCutsceneLocal(id: CutsceneId): void {
+    if (id === 'intro_ride') this.cutsceneIntroDone = true;
+    else if (id === 'red_windows') this.cutsceneRedWinDone = true;
+    else if (id === 'memory_shift_1924') this.cutsceneMemDone = true;
+    else if (id === 'sixty_year_hour') this.cutsceneBaleteDone = true;
+    if (id === 'intro_ride' && this.jeepneyGroup) {
+      this.jeepneyGroup.visible = true;
+      this.jeepneyGroup.position.set(0.0, 0.03, 78.0);
+      this.jeepneyGroup.rotation.y = Math.PI;
+      this.jeepneyDeparted = false;
+      this.jeepneyDepartZ = 53.3;
+    } else if (id === 'memory_shift_1924') {
+      this.foyerCandlesSnuffed = false;
+      this.foyerCandleFlames.forEach((f) => (f.visible = true));
+      this.foyerCandleLights.forEach((l) => (l.intensity = 2.6));
+      this.upstairsElenaSilhouette.position.set(3.1, 4.2, -6.2);
+      this.upstairsElenaSilhouette.visible = true;
+    } else if (id === 'red_windows') {
+      this.upstairsElenaSilhouette.position.set(4.8, 5.1, 14.62);
+      this.upstairsElenaSilhouette.visible = true;
+    }
+    this.cutsceneMgr.play(id);
+  }
+
+  public skipCutsceneLocal(): void {
+    const id = this.cutsceneMgr.skip();
+    if (!id) return;
+    if (id === 'intro_ride') {
+      this.finishIntroJeepneyDropoff();
+    } else if (id === 'red_windows') {
+      this.laperalRedWindowMats.forEach((m) => (m.emissiveIntensity = 1.65));
+      this.upstairsElenaSilhouette.position.set(4.8, 5.1, 14.62);
+      this.upstairsElenaSilhouette.visible = true;
+    } else if (id === 'memory_shift_1924') {
+      this.foyerCandlesSnuffed = true;
+      this.foyerCandleFlames.forEach((f) => (f.visible = false));
+      this.foyerCandleLights.forEach((l) => (l.intensity = 0));
+      this.upstairsElenaSilhouette.visible = false;
+    }
+  }
+
+  public requestSkipCutscene(): void {
+    const id = this.cutsceneMgr.getActiveId();
+    if (!id) return;
+    this.skipCutsceneLocal();
+    this.callbacks.onCutsceneSkip?.(id);
+  }
+
+  private triggerCutscene(id: CutsceneId): void {
+    if (id === 'intro_ride' && this.cutsceneIntroDone) return;
+    if (id === 'red_windows' && this.cutsceneRedWinDone) return;
+    if (id === 'memory_shift_1924' && this.cutsceneMemDone) return;
+    if (id === 'sixty_year_hour' && this.cutsceneBaleteDone) return;
+    this.playCutsceneLocal(id);
+    this.callbacks.onCutsceneStart?.(id);
+  }
+
+  private finishIntroJeepneyDropoff(): void {
+    this.jeepneyDeparted = true;
+    if (this.jeepneyGroup) {
+      this.jeepneyGroup.visible = false;
+    }
+    if (this.jeepneyBeamLight) this.jeepneyBeamLight.intensity = 0;
+    const jeepCol = this.colliders.find((x) => x.id === 'stalled_jeepney');
+    if (jeepCol) jeepCol.enabled = false;
+    this.playerPos.set(-0.55, 1.66, 53.4);
+    this.yaw = 0;
+    this.pitch = 0;
+  }
+
+  private handleCutsceneEvent(tag: string): void {
+    switch (tag) {
+      case 'intro_engine_idle':
+        this.audio.playEngineIdle(10.5);
+        break;
+      case 'intro_brake_hiss':
+        this.audio.playBrakeHiss();
+        break;
+      case 'intro_door_click':
+        this.audio.playDoorClick();
+        break;
+      case 'intro_jeep_leave':
+        this.jeepneyDeparted = true;
+        this.jeepneyDepartZ = 53.3;
+        break;
+      case 'intro_bell_toll':
+        this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
+        break;
+      case 'intro_flood_seal':
+        if (!this.act1WarningTriggered) {
+          this.act1WarningTriggered = true;
+          this.callbacks.onWorldAction({ kind: 'seal_bridge_flood', playerName: this.localPlayerName });
+        }
+        break;
+      case 'rw_thunder':
+        this.audio.playThunderScaled(1.0);
+        this.lightningFlash = 1.0;
+        break;
+      case 'rw_red_on':
+        this.laperalRedWindowMats.forEach((m) => (m.emissiveIntensity = 1.75));
+        this.upstairsElenaSilhouette.position.set(4.8, 5.1, 14.62);
+        this.upstairsElenaSilhouette.visible = true;
+        break;
+      case 'rw_whisper':
+        this.audio.playWhisperBreath(0.2, 0.11);
+        break;
+      case 'ms_door_slam':
+        this.audio.playMetalGateSlam3D({ x: 0, y: 1.4, z: 14 });
+        this.cameraShake = Math.max(this.cameraShake, 0.28);
+        break;
+      case 'ms_piano':
+        this.audio.playKundimanPiano();
+        break;
+      case 'ms_candles_out':
+        this.foyerCandlesSnuffed = true;
+        this.foyerCandleFlames.forEach((f) => (f.visible = false));
+        this.foyerCandleLights.forEach((l) => (l.intensity = 0));
+        this.upstairsElenaSilhouette.visible = false;
+        this.audio.playCandleSnuff();
+        break;
+      case 'ms_whisper':
+        this.audio.playWhisperBreath(-0.15, 0.13);
+        break;
+      case 'syh_lightning':
+        this.audio.playThunderScaled(0.95);
+        this.lightningFlash = 0.95;
+        break;
+      case 'syh_bell':
+        this.audio.playChapelBell3D({ x: -0.6, y: 4.0, z: -65.2 });
+        break;
+    }
+  }
+
+  private redrawShiftingPortrait(crests: number): void {
+    const canvas = this.shiftingPortraitCanvas;
+    const tex = this.shiftingPortraitTex;
+    if (!canvas || !tex || this.shiftingPortraitCrestsDrawn === crests) return;
+    this.shiftingPortraitCrestsDrawn = crests;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Aged oil-painting background (1924 Founding Family)
+    ctx.fillStyle = '#241c14';
+    ctx.fillRect(0, 0, 256, 320);
+    const bg = ctx.createRadialGradient(128, 128, 20, 128, 160, 190);
+    bg.addColorStop(0, '#5a4633');
+    bg.addColorStop(1, '#1a120d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(16, 16, 224, 288);
+
+    // Extra shadowed silhouettes creeping closer behind the family (+1 per crest placed!)
+    const ghostCount = Math.min(4, Math.max(0, crests));
+    for (let g = 0; g < ghostCount; g++) {
+      const gx = g === 0 ? 128 : g === 1 ? 56 : g === 2 ? 200 : 128;
+      const gy = g === 3 ? 66 : 84;
+      const scale = g === 3 ? 1.18 : 0.95;
+      ctx.fillStyle = g === 3 ? 'rgba(8, 4, 4, 0.92)' : 'rgba(12, 9, 8, 0.78)';
+      ctx.beginPath();
+      ctx.ellipse(gx, gy, 17 * scale, 22 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(gx - 22 * scale, gy + 20 * scale, 44 * scale, 108 * scale);
+      if (crests >= 2) {
+        ctx.fillStyle = 'rgba(190, 42, 42, 0.85)';
+        ctx.fillRect(gx - 7, gy - 2, 4, 3);
+        ctx.fillRect(gx + 3, gy - 2, 4, 3);
+      }
+    }
+
+    // Foreground Cruz / Mendoza founding pair
+    ctx.fillStyle = '#1b140f';
+    ctx.beginPath();
+    ctx.ellipse(84, 128, 20, 25, 0, 0, Math.PI * 2);
+    ctx.ellipse(172, 130, 20, 25, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(54, 156, 60, 136);
+    ctx.fillRect(142, 158, 60, 134);
+
+    // Scratch marks across the right face
+    ctx.strokeStyle = '#090707';
+    ctx.lineWidth = 4;
+    for (let s = 0; s < 5; s++) {
+      ctx.beginPath();
+      ctx.moveTo(148 + s * 8, 100);
+      ctx.lineTo(194 - s * 4, 162);
+      ctx.stroke();
+    }
+
+    // Brass plaque date
+    ctx.fillStyle = '#a88446';
+    ctx.font = 'bold 14px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(crests >= 3 ? '1924 · SHE IS HERE' : 'SAN ISIDRO · 1924', 128, 294);
+    tex.needsUpdate = true;
+  }
+
   public stopSession(): void {
     this.playing = false;
     this.paused = false;
@@ -4285,6 +4922,7 @@ export class SceneManager {
     this.studyLockOpen = false;
     this.trapdoorLockOpen = false;
     this.brazierChoiceOpen = false;
+    this.cutsceneMgr.reset();
     this.audio.stopChapelBell();
     this.releasePointerLock();
     this.clearRemoteAvatars();
@@ -4523,11 +5161,10 @@ export class SceneManager {
     }
     if (progress.wellBucketLowered && (!prev || !prev.wellBucketLowered)) {
       this.audio.playWellSobbing();
-      this.audio.playThunderScaled(0.9);
       this.wellAnimTimer = 2.5;
       this.wellCapizRevealTimer = 2.2;
-      this.upstairsElenaSilhouette.visible = true;
       this.lightningFlash = 0.95;
+      this.triggerCutscene('red_windows');
     }
     if (progress.archwayCut && (!prev || !prev.archwayCut)) {
       this.audio.playChainSnap();
@@ -4537,8 +5174,14 @@ export class SceneManager {
       this.audio.playFloodSurge();
     }
     if (progress.houseLockedIn && (!prev || !prev.houseLockedIn)) {
-      this.audio.playMetalGateSlam3D({ x: 0, y: 1.4, z: 14 });
       this.cameraShake = Math.max(this.cameraShake, 0.25);
+      this.triggerCutscene('memory_shift_1924');
+    }
+    if (progress.baleteEntered && (!prev || !prev.baleteEntered)) {
+      this.triggerCutscene('sixty_year_hour');
+    }
+    if (progress.crestsPlaced !== this.shiftingPortraitCrestsDrawn) {
+      this.redrawShiftingPortrait(progress.crestsPlaced);
     }
     if (progress.crestsPlaced > this.lastCrestsSeen) {
       this.lastCrestsSeen = progress.crestsPlaced;
@@ -4736,6 +5379,13 @@ export class SceneManager {
       return;
     }
     if (this.paused || this.downed) return;
+    if (this.cutsceneMgr.isPlaying()) {
+      if (e.code === 'Space' && !wasHeld) {
+        e.preventDefault();
+        this.requestSkipCutscene();
+      }
+      return;
+    }
 
     if (this.activeDiary) {
       if (e.code === 'KeyE' || e.code === 'Tab' || e.code === 'Space') {
@@ -5611,8 +6261,14 @@ export class SceneManager {
         : 0.18 + Math.sin(this.elapsed * 1.8) * 0.05;
     }
 
-    // Act I stalled jeepney headlight sputter (sputters twice then dies) + rising floodwater animation
-    if (this.playing && this.progress?.act === 1) {
+    // Gentle swaying rosary inside the jeepney cabin
+    if (this.jeepneyRosary && this.jeepneyGroup?.visible) {
+      this.jeepneyRosary.rotation.z = Math.sin(this.elapsed * 3.2) * 0.14;
+      this.jeepneyRosary.rotation.x = Math.cos(this.elapsed * 2.1) * 0.08;
+    }
+
+    // Legacy Act I headlight sputter only runs if intro cutscene isn't playing/done
+    if (this.playing && this.progress?.act === 1 && !this.cutsceneIntroDone && !this.cutsceneMgr.isPlaying()) {
       this.act1SequenceTimer += dt;
       if (this.act1SputterStep === 0 && this.act1SequenceTimer > 1.4) {
         this.act1SputterStep = 1;
@@ -5726,7 +6382,10 @@ export class SceneManager {
     this.outpostLight.intensity = (2.6 + Math.sin(this.elapsed * 11) * 0.25) * flickGate(0.15);
     this.chapelLight.intensity = (2.5 + Math.sin(this.elapsed * 8) * 0.3) * flickGate(0.3);
     this.capizLight.intensity = blackout ? 0 : (3.6 + Math.sin(this.elapsed * 5) * 0.35) * flickGate(0.1);
-    this.salaLight.intensity = blackout ? 0 : (2.6 + Math.sin(this.elapsed * 9.5) * 0.25) * flickGate(0.05);
+    this.salaLight.intensity = blackout || this.foyerCandlesSnuffed ? 0 : (2.6 + Math.sin(this.elapsed * 9.5) * 0.25) * flickGate(0.05);
+    this.foyerCandleLights.forEach((l) => {
+      l.intensity = blackout || this.foyerCandlesSnuffed ? 0 : (2.2 + Math.sin(this.elapsed * 12.5) * 0.24) * flickGate(0.05);
+    });
     this.upperLight.intensity = blackout ? 0 : (2.3 + Math.sin(this.elapsed * 7.2) * 0.25) * flickGate(0.25);
     this.basementLight.intensity = blackout ? 0 : (2.8 + Math.sin(this.elapsed * 12) * 0.3) * flickGate(0.15);
     this.brazierLight.intensity = 3.8 + Math.sin(this.elapsed * 14) * 0.5;
@@ -5746,6 +6405,108 @@ export class SceneManager {
   }
 
   private updateGameplay(dt: number, now: number): void {
+    const cs = this.cutsceneMgr.update(dt);
+    if (cs.events.length > 0) cs.events.forEach((tag) => this.handleCutsceneEvent(tag));
+    if (cs.justEndedId === 'intro_ride') this.finishIntroJeepneyDropoff();
+    else if (cs.justEndedId === 'memory_shift_1924') {
+      this.upstairsElenaSilhouette.visible = false;
+    }
+
+    if (cs.active && this.cutsceneMgr.getActiveId() === 'intro_ride' && this.jeepneyGroup) {
+      const el = this.cutsceneMgr.getElapsed();
+      if (el < 10.8) {
+        const cruiseT = Math.min(1, el / 10.8);
+        const eased = 1 - Math.pow(1 - cruiseT, 2.2);
+        const zRig = THREE.MathUtils.lerp(78.0, 53.3, eased);
+        this.jeepneyGroup.position.set(0.0, 0.03, zRig);
+        this.jeepneyGroup.rotation.y = Math.PI;
+        if (this.jeepneyBeamLight) {
+          this.jeepneyBeamLight.position.set(0.0, 1.0, zRig - 2.2);
+          this.jeepneyBeamLight.target.position.set(0.0, 0.1, zRig - 14.0);
+        }
+      } else if (this.jeepneyDeparted) {
+        this.jeepneyDepartZ += dt * 7.8;
+        this.jeepneyGroup.position.set(THREE.MathUtils.lerp(0.0, 1.6, Math.min(1, (this.jeepneyDepartZ - 53.3) / 10)), 0.03, this.jeepneyDepartZ);
+        if (this.jeepneyBeamLight) {
+          this.jeepneyBeamLight.position.set(this.jeepneyGroup.position.x, 1.0, this.jeepneyDepartZ - 2.2);
+          this.jeepneyBeamLight.target.position.set(this.jeepneyGroup.position.x, 0.1, this.jeepneyDepartZ - 14.0);
+        }
+        if (this.jeepneyDepartZ > 82) {
+          this.jeepneyGroup.visible = false;
+          if (this.jeepneyBeamLight) this.jeepneyBeamLight.intensity = 0;
+        }
+      }
+    }
+
+    if (cs.active) {
+      this.camera.position.copy(cs.cameraPos);
+      this.camera.lookAt(cs.cameraLook);
+      if (Math.abs(this.camera.fov - cs.fov) > 0.04) {
+        this.camera.fov = cs.fov;
+        this.camera.updateProjectionMatrix();
+      }
+      _camDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+      this.audio.updateListener(this.camera.position, _camDir, this.camera.up);
+      if (now - this.lastHudEmit > 80) {
+        this.lastHudEmit = now;
+        this.callbacks.onHudUpdate({
+          stamina: this.stamina,
+          sanity: this.sanity,
+          flashlightOn: this.flashlightOn,
+          isCrouching: this.isCrouching,
+          isHiding: this.isHiding,
+          inTallGrass: false,
+          pointerLocked: this.pointerLocked,
+          interactionPrompt: null,
+          interactionSubtext: null,
+          holdProgress: 0,
+          holdLabel: null,
+          dangerLevel: 0,
+          gazeTerror: 0,
+          zoneName: this.getZoneName(),
+          activeDiary: null,
+          activeNpcId: null,
+          studyLockOpen: false,
+          trapdoorLockOpen: false,
+          brazierChoiceOpen: false,
+          heartbeatGameActive: false,
+          heartbeatCursor: 0.5,
+          heartbeatFeedback: null,
+          jumpscareEntity: null,
+          crimsonFlash: 0,
+          downed: this.downed,
+          grabsRemaining: this.grabsRemaining,
+          isIsolated: false,
+          dualThreatActive: false,
+          activeHoldStation: null,
+          generatorHoldProgress: this.generatorHoldProgress,
+          brazierHoldProgress: this.brazierHoldProgress,
+          activeSealsCount: this.countActiveSeals(),
+          batteryLevel: this.batteryLevel,
+          batteriesHeld: this.batteriesHeld,
+          hasGasera: this.hasGasera,
+          gaseraOn: this.gaseraOn,
+          hasPolaroid: this.hasPolaroid,
+          polaroidFilm: this.polaroidFilm,
+          polaroidFlashAlpha: 0,
+          radioActive: this.radioActive,
+          radioBattery: this.radioBattery,
+          isSpeaking: false,
+          isSpirit: this.isSpirit,
+          spiritCooldown: this.spiritCooldown,
+          downedTimeLeft: this.downedTimeLeft,
+          isPossessed: false,
+          weatherIntensity: this.weatherIntensity,
+          creakAlert: false,
+          chaseIntensity: 0,
+          breathIntensity: 0,
+          screenMarkers: [],
+          cutscene: cs.hud,
+        });
+      }
+      return;
+    }
+
     if (this.keysPressed['ArrowLeft']) this.yaw += 2.1 * dt;
     if (this.keysPressed['ArrowRight']) this.yaw -= 2.1 * dt;
     if (this.keysPressed['ArrowUp']) this.pitch = Math.min(Math.PI / 2.2, this.pitch + 1.5 * dt);
@@ -6513,6 +7274,7 @@ export class SceneManager {
         chaseIntensity: this.chaseIntensity,
         breathIntensity: this.breathIntensity,
         screenMarkers: this.computeScreenMarkers(),
+        cutscene: null,
       });
     }
   }
@@ -6934,6 +7696,7 @@ export class SceneManager {
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenuBound);
     window.removeEventListener('mouseup', this.onMouseUpBound);
     this.releasePointerLock();
+    this.shiftingPortraitTex?.dispose();
     disposeTextures(this.textures);
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) this.container.removeChild(this.renderer.domElement);
