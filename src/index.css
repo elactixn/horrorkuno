@@ -1,0 +1,79 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #070809;
+    color: #e7e2d5;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes subtleGrain {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-2%, 1.5%); }
+  40% { transform: translate(1.5%, -2%); }
+  60% { transform: translate(-1%, -1%); }
+  80% { transform: translate(2%, 1%); }
+}
+
+@keyframes jumpscareShake {
+  0% { transform: translate(0, 0) scale(1.06); filter: contrast(1.6) saturate(1.4); }
+  15% { transform: translate(-18px, 12px) scale(1.16); filter: invert(0.12) contrast(2.1); }
+  30% { transform: translate(16px, -14px) scale(1.12); filter: contrast(1.8) saturate(1.6); }
+  45% { transform: translate(-14px, -10px) scale(1.22); filter: invert(0.18) contrast(2.3); }
+  60% { transform: translate(18px, 10px) scale(1.15); filter: contrast(1.9); }
+  75% { transform: translate(-10px, 8px) scale(1.18); filter: contrast(2.0); }
+  100% { transform: translate(0, 0) scale(1.08); filter: contrast(1.4); }
+}
+
+@keyframes subtitleFadeIn {
+  0% { opacity: 0; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes whisperFlicker {
+  0% { opacity: 0.94; transform: translate(0, 0); }
+  35% { opacity: 0.62; transform: translate(-1px, 0.5px); }
+  65% { opacity: 1; transform: translate(1px, -0.5px); }
+  100% { opacity: 0.78; transform: translate(0, 0); }
+}
+
+.horror-grain {
+  background-image: radial-gradient(rgba(231, 226, 213, 0.06) 1px, transparent 0);
+  background-size: 3px 3px;
+  animation: subtleGrain 0.25s steps(2) infinite;
+}
+
+.jumpscare-active {
+  animation: jumpscareShake 0.14s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .horror-grain,
+  .jumpscare-active {
+    animation: none;
+  }
+}

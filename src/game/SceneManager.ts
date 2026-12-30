@@ -1,0 +1,3402 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import type {
+  DiaryEntry,
+  EntitySyncState,
+  EntityType,
+  HudSnapshot,
+  PingMarker,
+  RemotePlayerState,
+  ScreenMarker,
+  StorySubtitleEvent,
+  WorldActionPayload,
+  WorldProgressState,
+} from './types';
+import { getEntityWhisperSubtitle, getStoryBeatSubtitle, STORY_NOTES } from './DialogueData';
+import { buildRobloxFilipinoAvatar, type RobloxAvatarRig } from './PlayerAvatar';
+import { AudioEngine } from './AudioEngine';
+import { createProceduralTextures, disposeTextures, type GameTextureSet } from './ProceduralTextures';
+import { FolkloreEntity } from './Entities';
+
+type FloorLevel = 'exterior' | 'ground' | 'upper' | 'basement';
+
+interface ColliderBox {
+  id: string;
+  floor: FloorLevel;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  enabled: boolean;
+}
+
+interface InteractableNode {
+  id: string;
+  kind:
+    | 'watch'
+    | 'sari_shutter'
+    | 'bolt_cutters'
+    | 'archway_gate'
+    | 'outpost_key'
+    | 'matchbox'
+    | 'chapel_candle'
+    | 'well_winch'
+    | 'fuel_can'
+    | 'crank_fuse'
+    | 'generator'
+    | 'brass_crest'
+    | 'stair_gate'
+    | 'study_plaque'
+    | 'trapdoor'
+    | 'amulet'
+    | 'diary'
+    | 'altar'
+    | 'ritual_scroll'
+    | 'back_gate_switch'
+    | 'incense'
+    | 'aparador'
+    | 'sampaguita'
+    | 'shawl'
+    | 'balete_altar'
+    | 'elena_grave'
+    | 'dawn_gate'
+    | 'sacrifice_lever'
+    | 'backroad_gate';
+  floor: FloorLevel;
+  label: string;
+  subtext: string;
+  position: THREE.Vector3;
+  radius: number;
+  mesh: THREE.Object3D;
+  isFake?: boolean;
+  diaryEntry?: DiaryEntry;
+  hidePos?: THREE.Vector3;
+  exitPos?: THREE.Vector3;
+  hideYaw?: number;
+  consumed?: boolean;
+  hiddenUntilUnlocked?: boolean;
+}
+
+interface RemoteAvatar {
+  rig: RobloxAvatarRig;
+  presetIndex: number;
+  group: THREE.Group;
+  state: RemotePlayerState;
+  targetPos: THREE.Vector3;
+}
+
+interface PooledPing {
+  active: boolean;
+  ping: PingMarker | null;
+  mesh: THREE.Mesh;
+}
+
+export interface SceneManagerCallbacks {
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onPickupDelta: (id: string, action: WorldActionPayload) => void;
+  onWorldAction: (action: WorldActionPayload) => void;
+  onLocalPlayerTransform: (state: Omit<RemotePlayerState, 'id' | 'name' | 'color' | 'avatarPreset' | 'lastUpdated'>) => void;
+  onEntitiesAuthoritativeSync: (entities: EntitySyncState[]) => void;
+  onPingCreated: (x: number, y: number, z: number, label: string) => void;
+  onStorySubtitle: (event: StorySubtitleEvent) => void;
+  onEntityWhisper: (event: StorySubtitleEvent) => void;
+  onLocalDowned: () => void;
+  onReviveTeammate: (targetPlayerId: string) => void;
+  onFogTimerTick: (secondsLeft: number) => void;
+  onSanityCollapsed: () => void;
+  onPauseRequested: () => void;
+}
+
+// Reusable zero-GC math scratchpad
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _moveDir = new THREE.Vector3();
+const _projVec = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+const _toEntity = new THREE.Vector3();
+const _toProp = new THREE.Vector3();
+const _dummyMatrix = new THREE.Matrix4();
+const _dummyPos = new THREE.Vector3();
+const _dummyQuat = new THREE.Quaternion();
+const _dummyScale = new THREE.Vector3();
+const _dummyEuler = new THREE.Euler();
+const _flashDir = new THREE.Vector3(0, 0, -1);
+const _flashQuat = new THREE.Quaternion();
+const _entityLookTarget = new THREE.Vector3();
+const _nightFogColor = new THREE.Color(0x0f1624);
+const _dawnFogColor = new THREE.Color(0x3a2a1d);
+const _nightHemiSky = new THREE.Color(0x304564);
+const _dawnHemiSky = new THREE.Color(0xd99b52);
+const _nightMoon = new THREE.Color(0x6b88b0);
+const _dawnSun = new THREE.Color(0xf5b362);
+
+function detectSoftwareGl(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Helper to attach a zero-light additive glow halo mesh to pickups instead of PointLight.
+ * Eliminates shader recompilation freezes completely when hiding picked-up items!
+ */
+function makeGlowHalo(color: number, size = 0.42): THREE.Mesh {
+  const mat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const m = new THREE.Mesh(new THREE.RingGeometry(size * 0.35, size, 12), mat);
+  m.rotation.x = -Math.PI / 2;
+  return m;
+}
+
+export class SceneManager {
+  private container: HTMLElement;
+  private audio: AudioEngine;
+  private callbacks: SceneManagerCallbacks;
+  private isSoftwareGl: boolean;
+
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private textures: GameTextureSet;
+
+  // Fixed, permanent scene lighting rig (<= 10 PointLights, NEVER added/removed/hidden at runtime!)
+  private hemiLight!: THREE.HemisphereLight;
+  private moonLight!: THREE.DirectionalLight;
+  private waitingShedLight!: THREE.PointLight;
+  private plazaLight!: THREE.PointLight;
+  private outpostLight!: THREE.PointLight;
+  private chapelLight!: THREE.PointLight;
+  private capizLight!: THREE.PointLight;
+  private salaLight!: THREE.PointLight;
+  private upperLight!: THREE.PointLight;
+  private basementLight!: THREE.PointLight;
+  private brazierLight!: THREE.PointLight;
+  private dawnLight!: THREE.PointLight;
+  private dawnBlend = 0;
+
+  // Player state (strictly decoupled from React state!)
+  private playing = false;
+  private paused = false;
+  private isAuthoritative = true;
+  private localPlayerName = 'Survivor';
+  private playerPos = new THREE.Vector3(0, 1.68, 52.5);
+  private currentFloor: FloorLevel = 'exterior';
+  private yaw = 0;
+  private pitch = 0;
+  private stamina = 100;
+  private sanity = 100;
+  private flashlightOn = true;
+  private isCrouching = false;
+  private isHiding = false;
+  private currentAparador: InteractableNode | null = null;
+  private grabsRemaining = 3;
+  private downed = false;
+  private mouseSensitivity = 0.0022;
+  private pointerLocked = false;
+  private isDraggingLook = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  // Modals & Hold-to-Interact
+  private activeDiary: DiaryEntry | null = null;
+  private studyLockOpen = false;
+  private trapdoorLockOpen = false;
+  private brazierChoiceOpen = false;
+  private holdProgress = 0;
+  private holdLabel: string | null = null;
+  private holdTargetId: string | null = null;
+  private crankTickAcc = 0;
+
+  // Aparador Spacebar Heartbeat Minigame
+  private heartbeatGameActive = false;
+  private heartbeatCursor = 0;
+  private heartbeatDir = 1;
+  private heartbeatFeedback: 'ok' | 'miss' | null = null;
+  private heartbeatFeedbackTimer = 0;
+
+  // Camera FX & Zoom / Flashlight Lag
+  private headBobPhase = 0;
+  private footstepAcc = 0;
+  private cameraShake = 0;
+  private cameraRoll = 0;
+  private currentFov = 72;
+  private isZooming = false;
+  private jumpscareTimer = 0;
+  private jumpscareEntity: EntityType | null = null;
+  private jumpscareFocusPos = new THREE.Vector3();
+  private crimsonFlash = 0;
+  private flashlightNoisePulse = 0;
+  private deadSilenceActive = false;
+
+  // Weighted random scare cooldown scheduler (1 every 45–90s)
+  private nextScareTimer = 50;
+  private shadowDashMesh!: THREE.Group;
+  private shadowDashTimer = 0;
+  private shadowDashStart = new THREE.Vector3();
+  private shadowDashEnd = new THREE.Vector3();
+  private fakeFootstepsLeft = 0;
+  private fakeFootstepAcc = 0;
+  private fakeFootstepStartYaw = 0;
+
+  // Line-of-sight raycaster (zero-allocation reusable)
+  private losRaycaster = new THREE.Raycaster();
+  private losOccluders: THREE.Object3D[] = [];
+  private bambooInstMesh: THREE.InstancedMesh | null = null;
+  private grassInstMesh: THREE.InstancedMesh | null = null;
+  private hangingRibbons: THREE.Mesh[] = [];
+  private laundryLines: THREE.Mesh[] = [];
+
+  // Player flashlight
+  private flashlight: THREE.SpotLight;
+  private flashlightTarget: THREE.Object3D;
+  private flashlightCone: THREE.Mesh;
+
+  // World dynamic meshes & animation refs
+  private keysPressed: Record<string, boolean> = {};
+  private colliders: ColliderBox[] = [];
+  private interactables: InteractableNode[] = [];
+  private tallGrassZones: { x: number; z: number; r: number }[] = [];
+
+  private sariShutterMesh!: THREE.Mesh;
+  private archwayChainMesh!: THREE.Mesh;
+  private outpostDoorPivot!: THREE.Group;
+  private outpostDoorScareDone = false;
+  private chapelCandleFlames: THREE.Mesh[] = [];
+  private chapelKeyNode!: InteractableNode;
+  private wellBucketMesh!: THREE.Mesh;
+  private fuelCanNode!: InteractableNode;
+  private frontDoorLeft!: THREE.Group;
+  private frontDoorRight!: THREE.Group;
+  private stairGateMesh!: THREE.Mesh;
+  private trapdoorMesh!: THREE.Mesh;
+  private rearDoorLeft!: THREE.Group;
+  private rearDoorRight!: THREE.Group;
+  private backGateLeft!: THREE.Group;
+  private backGateRight!: THREE.Group;
+  private upstairsElenaSilhouette!: THREE.Group;
+  private rockingChairGroup!: THREE.Group;
+  private rockingChairTriggered = false;
+  private rockingChairAmp = 0;
+  private mothPoints!: THREE.Points;
+  private rainPoints!: THREE.Points;
+  private sporePoints!: THREE.Points;
+  private radioPos = new THREE.Vector3(-6.2, 0.8, 49.7);
+
+  // Entities & Pre-Allocated Ping Pool (zero scene.add/remove during play!)
+  private entities: FolkloreEntity[] = [];
+  private remoteAvatars: Map<string, RemoteAvatar> = new Map();
+  private pingPool: PooledPing[] = [];
+  private pingPoolIdx = 0;
+  private progress: WorldProgressState | null = null;
+
+  // Loop & throttling
+  private frameId = 0;
+  private disposed = false;
+  private lastTime = performance.now();
+  private elapsed = 0;
+  private lastHudEmit = 0;
+  private lastTransformEmit = 0;
+  private lastEntitySync = 0;
+  private lastFogTick = 0;
+
+  // Bound handlers
+  private onResizeBound: () => void;
+  private onKeyDownBound: (e: KeyboardEvent) => void;
+  private onKeyUpBound: (e: KeyboardEvent) => void;
+  private onMouseMoveBound: (e: MouseEvent) => void;
+  private onPointerLockChangeBound: () => void;
+  private onMouseDownBound: (e: MouseEvent) => void;
+  private onMouseUpBound: (e: MouseEvent) => void;
+  private onContextMenuBound: (e: MouseEvent) => void;
+
+  constructor(container: HTMLElement, audio: AudioEngine, callbacks: SceneManagerCallbacks) {
+    this.container = container;
+    this.audio = audio;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareGl();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight
+    );
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+    });
+
+    this.scene = new THREE.Scene();
+    this.scene.background = _nightFogColor.clone();
+    this.scene.fog = new THREE.FogExp2(0x0f1624, 0.036);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.14;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(
+      72,
+      (container.clientWidth || window.innerWidth) /
+        Math.max(1, container.clientHeight || window.innerHeight),
+      0.1,
+      150
+    );
+
+    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+
+    // Player flashlight (primary dynamic revealing light for matte dark horror monsters)
+    this.flashlight = new THREE.SpotLight(0xfff0d4, 11.5, 30, Math.PI / 5.0, 0.52, 1.42);
+    this.flashlight.castShadow = !this.isSoftwareGl;
+    this.flashlight.shadow.mapSize.set(1024, 1024);
+    this.flashlight.shadow.bias = -0.0005;
+    this.flashlightTarget = new THREE.Object3D();
+    this.scene.add(this.flashlight);
+    this.scene.add(this.flashlightTarget);
+    this.flashlight.target = this.flashlightTarget;
+
+    const coneGeo = new THREE.ConeGeometry(2.1, 9.5, 16, 1, true);
+    coneGeo.translate(0, -4.75, 0);
+    coneGeo.rotateX(Math.PI / 2);
+    this.flashlightCone = new THREE.Mesh(
+      coneGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffe6bd,
+        transparent: true,
+        opacity: 0.025,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      })
+    );
+    this.scene.add(this.flashlightCone);
+
+    this.setupPermanentLighting();
+    this.buildWorld();
+    this.buildPingPool();
+    this.buildAtmosphereParticles();
+    this.setupEntities();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.onResizeBound = () => this.handleResize();
+    this.onKeyDownBound = (e) => this.handleKeyDown(e);
+    this.onKeyUpBound = (e) => this.handleKeyUp(e);
+    this.onMouseMoveBound = (e) => this.handleMouseMove(e);
+    this.onPointerLockChangeBound = () => this.handlePointerLockChange();
+    this.onMouseDownBound = (e) => this.handleMouseDown(e);
+    this.onMouseUpBound = (e: MouseEvent) => {
+      if (e.button === 0) this.isDraggingLook = false;
+      if (e.button === 2) this.isZooming = false;
+    };
+    this.onContextMenuBound = (e: MouseEvent) => e.preventDefault();
+
+    window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('mousemove', this.onMouseMoveBound);
+    document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    this.renderer.domElement.addEventListener('mousedown', this.onMouseDownBound);
+    this.renderer.domElement.addEventListener('contextmenu', this.onContextMenuBound);
+    window.addEventListener('mouseup', this.onMouseUpBound);
+
+    this.lastTime = performance.now();
+    this.tick();
+  }
+
+  private setupPermanentLighting(): void {
+    this.hemiLight = new THREE.HemisphereLight(0x304564, 0x0b0f14, 0.48);
+    this.scene.add(this.hemiLight);
+
+    this.moonLight = new THREE.DirectionalLight(0x6b88b0, 0.62);
+    this.moonLight.position.set(18, 36, 28);
+    if (!this.isSoftwareGl) {
+      this.moonLight.castShadow = true;
+      this.moonLight.shadow.mapSize.set(1024, 1024);
+      this.moonLight.shadow.camera.left = -55;
+      this.moonLight.shadow.camera.right = 55;
+      this.moonLight.shadow.camera.top = 55;
+      this.moonLight.shadow.camera.bottom = -55;
+      this.moonLight.shadow.camera.far = 120;
+      this.moonLight.shadow.bias = -0.0005;
+    }
+    this.scene.add(this.moonLight);
+
+    // Exactly 10 PERMANENT static PointLights covering all 6 zones.
+    // NEVER add, remove, or toggle .visible — ONLY modulate .intensity!
+    const mk = (color: number, intensity: number, dist: number, x: number, y: number, z: number) => {
+      const l = new THREE.PointLight(color, intensity, dist, 1.75);
+      l.position.set(x, y, z);
+      this.scene.add(l);
+      return l;
+    };
+
+    this.waitingShedLight = mk(0xff9c47, 4.6, 20, -4.5, 4.4, 48.0);
+    this.plazaLight = mk(0xff9c47, 1.4, 24, 0, 4.6, 29.0);
+    this.outpostLight = mk(0xff9c47, 2.6, 12, 12.2, 2.6, 33.5);
+    this.chapelLight = mk(0xff8c24, 2.5, 13, -14.8, 2.1, 29.0);
+    this.capizLight = mk(0x9e1c1c, 3.6, 18, 4.8, 5.4, 16.0);
+    this.salaLight = mk(0xffa644, 2.6, 17, 0, 3.6, 5.0);
+    this.upperLight = mk(0xd97706, 2.3, 18, 0, 7.6, -2.5);
+    this.basementLight = mk(0x9e1c1c, 2.8, 14, 0, 0.2, -10.8);
+    this.brazierLight = mk(0xff9c47, 3.8, 16, 0, 1.8, -64.5);
+    this.dawnLight = mk(0xd99b52, 2.4, 18, 0, 3.5, -83.5);
+  }
+
+  private buildPingPool(): void {
+    const geo = new THREE.OctahedronGeometry(0.24, 0);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, wireframe: true });
+    for (let i = 0; i < 8; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.visible = false;
+      this.scene.add(m);
+      this.pingPool.push({ active: false, ping: null, mesh: m });
+    }
+  }
+
+  private addCollider(
+    id: string,
+    floor: FloorLevel,
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    enabled = true
+  ): ColliderBox {
+    const box: ColliderBox = {
+      id,
+      floor,
+      minX: x - w / 2,
+      maxX: x + w / 2,
+      minZ: z - d / 2,
+      maxZ: z + d / 2,
+      enabled,
+    };
+    this.colliders.push(box);
+    return box;
+  }
+
+  private buildWorld(): void {
+    // Extended provincial ground plane
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(260, 260),
+      new THREE.MeshStandardMaterial({ map: this.textures.barrioMud, roughness: 0.9, metalness: 0.04 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    this.scene.add(ground);
+
+    // Rain-soaked cobblestone road from Bridge to Bahay na Bato
+    const road = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, 44),
+      new THREE.MeshStandardMaterial({
+        map: this.textures.adobeStone,
+        color: 0x524d47,
+        roughness: 0.84,
+        metalness: 0.08,
+      })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(0, 0.025, 36);
+    road.receiveShadow = true;
+    this.scene.add(road);
+
+    this.buildZone1BridgeAndShed();
+    this.buildZone2DeadPlaza();
+    this.buildZone3And4And5BahayNaBato();
+    this.buildZone6CourtyardMazeAndBalete();
+    this.buildBarrioEnvironmentDetails();
+    this.buildCollectiblesAndNotes();
+  }
+
+  /**
+   * Layered 1984 Barrio San Isidro details (zero extra PointLights — GPU-friendly!):
+   * - Weathered wooden electric poles with sagging power lines
+   * - Specular rain puddles & roadside drainage ditches
+   * - Hanging laundry lines, swaying red ribbons, wooden provincial benches
+   * - Pre-allocated Shadow Dash silhouette for cooldown-protected random scares
+   * - Invisible LOS occluder boxes matching walls so Elena gaze check respects walls/doors
+   */
+  private buildBarrioEnvironmentDetails(): void {
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x35291f, roughness: 0.92 });
+    const wireMat = new THREE.MeshBasicMaterial({ color: 0x0a0d12 });
+    const puddleMat = new THREE.MeshStandardMaterial({
+      color: 0x162233,
+      roughness: 0.08,
+      metalness: 0.85,
+      transparent: true,
+      opacity: 0.68,
+    });
+    const ditchMat = new THREE.MeshStandardMaterial({ color: 0x181715, roughness: 0.95 });
+    const clothColors = [0xb91c1c, 0xc7bfb4, 0x3b4d63, 0x9c8f7a];
+
+    // Electric utility poles + crossbars + sagging CatmullRom power lines along west road
+    const poleXs = [-4.6, -4.6, -4.6, -4.6];
+    const poleZs = [50, 38, 25, 16];
+    const wireAnchors: THREE.Vector3[] = [];
+    for (let i = 0; i < poleZs.length; i++) {
+      const px = poleXs[i];
+      const pz = poleZs[i];
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 6.2, 6), woodMat);
+      pole.position.set(px, 3.1, pz);
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.1, 0.12), woodMat);
+      cross.position.set(px, 5.7, pz);
+      this.scene.add(pole, cross);
+      wireAnchors.push(new THREE.Vector3(px, 5.72, pz));
+
+      if (i > 0) {
+        [-0.65, 0.65].forEach((offsetX) => {
+          const a = wireAnchors[i - 1].clone().add(new THREE.Vector3(offsetX, 0, 0));
+          const b = wireAnchors[i].clone().add(new THREE.Vector3(offsetX, 0, 0));
+          const mid = a.clone().lerp(b, 0.5);
+          mid.y -= 0.72;
+          const wireCurve = new THREE.CatmullRomCurve3([a, mid, b]);
+          const wire = new THREE.Mesh(new THREE.TubeGeometry(wireCurve, 10, 0.02, 4, false), wireMat);
+          this.scene.add(wire);
+        });
+      }
+    }
+
+    // Cracked asphalt roadside drainage ditches (west & east of road)
+    [-3.15, 3.15].forEach((dx) => {
+      const ditch = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.06, 42), ditchMat);
+      ditch.position.set(dx, 0.02, 36);
+      this.scene.add(ditch);
+    });
+
+    // Rain puddles catching cool moonlit & warm amber streetlamp reflections
+    const puddles: [number, number, number, number][] = [
+      [-1.1, 49.0, 2.2, 1.3],
+      [1.3, 44.5, 1.9, 1.1],
+      [-0.8, 37.5, 2.8, 1.5],
+      [0.9, 31.2, 2.4, 1.2],
+      [-1.4, 24.0, 2.1, 1.4],
+      [0.4, 18.2, 2.5, 1.1],
+      [-2.2, -21.0, 2.6, 1.4],
+      [2.8, -26.5, 2.2, 1.3],
+    ];
+    puddles.forEach(([x, z, rx, rz]) => {
+      const p = new THREE.Mesh(new THREE.CircleGeometry(1, 14), puddleMat);
+      p.rotation.x = -Math.PI / 2;
+      p.scale.set(rx, rz, 1);
+      p.position.set(x, 0.04, z);
+      this.scene.add(p);
+    });
+
+    // Roadside wooden provincial benches
+    [
+      [4.2, 45.2, Math.PI / 2],
+      [-6.8, 30.8, Math.PI / 2],
+      [6.4, 27.5, -Math.PI / 2],
+    ].forEach(([bx, bz, ry]) => {
+      const bench = new THREE.Group();
+      bench.position.set(bx, 0, bz);
+      bench.rotation.y = ry;
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.08, 0.45), woodMat);
+      seat.position.y = 0.46;
+      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.46, 0.4), woodMat);
+      legL.position.set(-0.62, 0.23, 0);
+      const legR = legL.clone();
+      legR.position.x = 0.62;
+      bench.add(seat, legL, legR);
+      this.scene.add(bench);
+    });
+
+    // Hanging laundry line near Sari-Sari store & swaying red ribbons
+    const lineCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(6.2, 2.9, 46.8),
+      new THREE.Vector3(8.5, 2.6, 46.2),
+      new THREE.Vector3(10.8, 2.9, 46.8),
+    ]);
+    this.scene.add(new THREE.Mesh(new THREE.TubeGeometry(lineCurve, 8, 0.015, 4, false), wireMat));
+    for (let i = 0; i < 4; i++) {
+      const pt = lineCurve.getPoint(0.18 + i * 0.21);
+      const cloth = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.55, 0.72),
+        new THREE.MeshStandardMaterial({
+          color: clothColors[i % clothColors.length],
+          roughness: 0.9,
+          side: THREE.DoubleSide,
+        })
+      );
+      cloth.position.set(pt.x, pt.y - 0.36, pt.z);
+      this.laundryLines.push(cloth);
+      this.scene.add(cloth);
+    }
+
+    // Glowing red capiz window grid accents on Bahay na Bato 2nd floor facade
+    const capizGlowMat = new THREE.MeshBasicMaterial({
+      color: 0x9e1c1c,
+      transparent: true,
+      opacity: 0.32,
+    });
+    const mullionMat = new THREE.MeshBasicMaterial({ color: 0x1a1410 });
+    [-6.5, -2.5, 2.5, 6.5].forEach((wx) => {
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.5), capizGlowMat);
+      pane.position.set(wx, 5.5, 13.72);
+      this.scene.add(pane);
+      for (let gx = -0.55; gx <= 0.6; gx += 0.55) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.5, 0.04), mullionMat);
+        bar.position.set(wx + gx, 5.5, 13.73);
+        this.scene.add(bar);
+      }
+      for (let gy = -0.45; gy <= 0.5; gy += 0.45) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.05, 0.04), mullionMat);
+        bar.position.set(wx, 5.5 + gy, 13.73);
+        this.scene.add(bar);
+      }
+    });
+
+    // Pre-allocated Shadow Dash silhouette (hidden until random doorway scare!)
+    this.shadowDashMesh = new THREE.Group();
+    const sMat = new THREE.MeshBasicMaterial({ color: 0x050608, transparent: true, opacity: 0.88 });
+    const sBody = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.34, 1.55, 7), sMat);
+    sBody.position.y = 0.85;
+    const sHead = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), sMat);
+    sHead.position.y = 1.75;
+    this.shadowDashMesh.add(sBody, sHead);
+    this.shadowDashMesh.visible = false;
+    this.scene.add(this.shadowDashMesh);
+
+    // Lightweight invisible LOS occluder planes for major walls (so gaze raycast respects walls/doors!)
+    const occluderMat = new THREE.MeshBasicMaterial({ visible: false });
+    const addOccluder = (x: number, y: number, z: number, w: number, h: number, d: number) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), occluderMat);
+      m.position.set(x, y, z);
+      m.updateMatrixWorld();
+      this.scene.add(m);
+      this.losOccluders.push(m);
+    };
+    // House exterior walls + interior ground partition walls
+    addOccluder(-8.2, 4, 13.6, 8.8, 8, 0.5);
+    addOccluder(8.2, 4, 13.6, 8.8, 8, 0.5);
+    addOccluder(0, 4, -13.6, 25, 8, 0.5);
+    addOccluder(-12.6, 4, 0, 0.5, 8, 27);
+    addOccluder(12.6, 4, 0, 0.5, 8, 27);
+    addOccluder(-4.2, 2.0, 5.5, 0.4, 4, 10);
+    addOccluder(4.2, 2.0, 5.5, 0.4, 4, 10);
+    addOccluder(0, 6.2, -2.5, 16, 4, 0.4);
+  }
+
+  // =========================================================================
+  // ZONE 1: BRIDGE & WAITING SHED (Chapter 1)
+  // =========================================================================
+  private buildZone1BridgeAndShed(): void {
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x3d2f24, roughness: 0.9 });
+    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughness: 0.68, metalness: 0.52 });
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.55, metalness: 0.82 });
+
+    // Collapsed wooden footbridge + caution ropes behind spawn (Z = 56.5)
+    for (let i = -2; i <= 2; i++) {
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.14, 2.2), woodMat);
+      plank.position.set(i * 1.15, i === 0 ? 0.18 : 0.45 - Math.abs(i) * 0.08, 56.2 + (i % 2) * 0.4);
+      plank.rotation.x = i === 0 ? 0.42 : 0.12;
+      this.scene.add(plank);
+    }
+    const ropeMat = new THREE.MeshBasicMaterial({ color: 0xb91c1c });
+    [-2.4, 2.4].forEach((px) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.4, 6), woodMat);
+      p.position.set(px, 0.7, 55.2);
+      this.scene.add(p);
+    });
+    const rope = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.06, 0.06), ropeMat);
+    rope.position.set(0, 1.1, 55.2);
+    this.scene.add(rope);
+
+    // Waiting Shed (-5.8, 0, 49.0) + flickering streetlamp + 1980s Radio
+    const waitGroup = new THREE.Group();
+    waitGroup.position.set(-5.8, 0, 49.0);
+    const wBack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.5, 3.8), stoneMat);
+    wBack.position.set(-1.1, 1.25, 0);
+    const wBench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.52, 3.2), woodMat);
+    wBench.position.set(-0.58, 0.26, 0);
+    const wRoof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 4.2), yeroMat);
+    wRoof.position.set(0, 2.58, 0);
+    wRoof.rotation.z = -0.12;
+    [-1.6, 1.6].forEach((pz) => {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 2.5, 6), woodMat);
+      col.position.set(0.95, 1.25, pz);
+      waitGroup.add(col);
+    });
+    // Flickering 1980s AM radio
+    const radioBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.2, 0.34),
+      new THREE.MeshStandardMaterial({ color: 0x3a2a1a, roughness: 0.65, metalness: 0.2 })
+    );
+    radioBox.position.set(-0.4, 0.62, 0.7);
+    const radioDial = new THREE.Mesh(
+      new THREE.BoxGeometry(0.02, 0.06, 0.16),
+      new THREE.MeshStandardMaterial({ color: 0xffc86b, emissive: 0xd97706, emissiveIntensity: 0.9 })
+    );
+    radioDial.position.set(-0.27, 0.64, 0.7);
+    waitGroup.add(wBack, wBench, wRoof, radioBox, radioDial);
+    this.scene.add(waitGroup);
+    this.addCollider('wait_back', 'exterior', -6.9, 49.0, 0.4, 3.8);
+
+    // Streetlamp Pole
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.2, 8), woodMat);
+    pole.position.set(-4.5, 2.6, 48.0);
+    const bulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffd28a, emissive: 0xff9d2e, emissiveIntensity: 1.5 })
+    );
+    bulb.position.set(-4.5, 4.9, 48.0);
+    this.scene.add(pole, bulb);
+
+    // Shuttered Sari-Sari Store (East side: 11.5, 0, 49.5)
+    const sariGroup = new THREE.Group();
+    sariGroup.position.set(11.5, 0, 49.5);
+    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.0, 4.8), stoneMat);
+    sBack.position.set(2.1, 1.5, 0);
+    const sN = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.0, 0.3), stoneMat);
+    sN.position.set(0, 1.5, -2.25);
+    const sS = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.0, 0.3), stoneMat);
+    sS.position.set(0, 1.5, 2.25);
+    const sRoof = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.18, 5.4), yeroMat);
+    sRoof.position.set(0, 3.1, 0);
+    const sCounter = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 3.6), woodMat);
+    sCounter.position.set(0.8, 0.45, 0);
+    // Sliding rusted metal shutter
+    this.sariShutterMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 4.2), yeroMat);
+    this.sariShutterMesh.position.set(-1.95, 1.35, 0);
+    sariGroup.add(sBack, sN, sS, sRoof, sCounter, this.sariShutterMesh);
+    this.scene.add(sariGroup);
+
+    this.addCollider('sari_back', 'exterior', 13.6, 49.5, 0.4, 4.8);
+    this.addCollider('sari_n', 'exterior', 11.5, 47.25, 4.2, 0.4);
+    this.addCollider('sari_s', 'exterior', 11.5, 51.75, 4.2, 0.4);
+    this.addCollider('sari_shutter', 'exterior', 9.55, 49.5, 0.4, 4.2, true);
+
+    this.interactables.push({
+      id: 'sari_shutter_btn',
+      kind: 'sari_shutter',
+      floor: 'exterior',
+      label: 'Hold [E] to Pry Rusted Sari-Sari Shutter',
+      subtext: 'Bolt Cutters are locked inside Mang Kiko’s store',
+      position: new THREE.Vector3(8.5, 1.2, 49.5),
+      radius: 3.0,
+      mesh: this.sariShutterMesh,
+    });
+
+    // Barrio Archway Gate (Z = 42.5) — chained shut until cut with Bolt Cutters!
+    [-3.2, 3.2].forEach((ax) => {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.75, 4.2, 0.75), stoneMat);
+      p.position.set(ax, 2.1, 42.5);
+      this.scene.add(p);
+    });
+    const archTop = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.55, 0.65), stoneMat);
+    archTop.position.set(0, 4.15, 42.5);
+    this.scene.add(archTop);
+    this.archwayChainMesh = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.8, 0.22), ironMat);
+    this.archwayChainMesh.position.set(0, 1.4, 42.5);
+    this.scene.add(this.archwayChainMesh);
+
+    this.addCollider('arch_l', 'exterior', -11.5, 42.5, 16.5, 0.8);
+    this.addCollider('arch_r', 'exterior', 11.5, 42.5, 16.5, 0.8);
+    this.addCollider('arch_gate', 'exterior', 0, 42.5, 6.0, 0.6, true);
+
+    this.interactables.push({
+      id: 'archway_gate',
+      kind: 'archway_gate',
+      floor: 'exterior',
+      label: 'Cut Chain on Barrio Archway Gate',
+      subtext: 'Requires Bolt Cutters from the Sari-Sari Store',
+      position: new THREE.Vector3(0, 1.3, 43.2),
+      radius: 3.2,
+      mesh: this.archwayChainMesh,
+    });
+
+    // Side Road Exit (South-West edge — triggers Ending 4: Abandoned)
+    const exitPost = new THREE.Mesh(new THREE.BoxGeometry(0.35, 2.4, 2.8), ironMat);
+    exitPost.position.set(-18.2, 1.2, 52.5);
+    this.scene.add(exitPost);
+    this.interactables.push({
+      id: 'backroad_gate',
+      kind: 'backroad_gate',
+      floor: 'exterior',
+      label: 'Flee via Side Road Exit',
+      subtext: 'Abandon Barrio San Isidro without finishing the ritual (Ending 4)',
+      position: new THREE.Vector3(-17.0, 1.2, 52.5),
+      radius: 3.2,
+      mesh: exitPost,
+    });
+
+    this.addCollider('south_bound', 'exterior', 0, 56.0, 42, 1.2);
+    this.addCollider('zone1_w', 'exterior', -20, 49, 1.5, 16);
+    this.addCollider('zone1_e', 'exterior', 20, 49, 1.5, 16);
+  }
+
+  // =========================================================================
+  // ZONE 2: THE DEAD PLAZA & THREE TRIALS (Chapter 2)
+  // =========================================================================
+  private buildZone2DeadPlaza(): void {
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x3d2f24, roughness: 0.9 });
+    const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughness: 0.68, metalness: 0.52 });
+
+    // 1. Barangay Outpost (East: 12.5, 0, 33.5)
+    const op = new THREE.Group();
+    op.position.set(12.5, 0, 33.5);
+    const opBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.1, 5.2), stoneMat);
+    opBack.position.set(2.3, 1.55, 0);
+    const opN = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.1, 0.32), stoneMat);
+    opN.position.set(0, 1.55, -2.5);
+    const opS = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.1, 0.32), stoneMat);
+    opS.position.set(0, 1.55, 2.5);
+    const opRoof = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.2, 5.8), yeroMat);
+    opRoof.position.set(0, 3.2, 0);
+    const opDesk = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.88, 2.6), woodMat);
+    opDesk.position.set(0.8, 0.44, 0);
+    this.outpostDoorPivot = new THREE.Group();
+    this.outpostDoorPivot.position.set(-2.2, 0, -1.2);
+    const opDoor = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.4, 1.4), woodMat);
+    opDoor.position.set(0, 1.2, 0.7);
+    this.outpostDoorPivot.add(opDoor);
+    op.add(opBack, opN, opS, opRoof, opDesk, this.outpostDoorPivot);
+    this.scene.add(op);
+    this.addCollider('op_back', 'exterior', 14.8, 33.5, 0.5, 5.2);
+    this.addCollider('op_n', 'exterior', 12.5, 31.0, 4.6, 0.5);
+    this.addCollider('op_s', 'exterior', 12.5, 36.0, 4.6, 0.5);
+
+    // 2. Old Stone Chapel (West: -13.2, 0, 29.0) — 3 unlit candles + Matchbox + Chapel Key drop
+    const ch = new THREE.Group();
+    ch.position.set(-13.2, 0, 29.0);
+    const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.45, 4.0, 7.6), stoneMat);
+    chBack.position.set(-3.0, 2.0, 0);
+    const chN = new THREE.Mesh(new THREE.BoxGeometry(6.2, 3.8, 0.45), stoneMat);
+    chN.position.set(0, 1.9, -3.6);
+    const chS = new THREE.Mesh(new THREE.BoxGeometry(6.2, 3.8, 0.45), stoneMat);
+    chS.position.set(0, 1.9, 3.6);
+    const chRoof = new THREE.Mesh(new THREE.ConeGeometry(5.6, 2.4, 4), stoneMat);
+    chRoof.position.set(0, 4.9, 0);
+    chRoof.rotation.y = Math.PI / 4;
+    const chAltar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.05, 2.8), stoneMat);
+    chAltar.position.set(-2.0, 0.52, 0);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.3, 0.12), woodMat);
+    crossV.position.set(-2.5, 1.85, 0);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.72), woodMat);
+    crossH.position.set(-2.5, 2.15, 0);
+    const bell = new THREE.Mesh(
+      new THREE.ConeGeometry(0.32, 0.55, 10),
+      new THREE.MeshStandardMaterial({ color: 0x3b3224, roughness: 0.6, metalness: 0.75 })
+    );
+    bell.position.set(2.4, 4.1, 0);
+    const pew = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.55, 2.4), woodMat);
+    pew.position.set(1.2, 0.28, 2.3);
+    ch.add(chBack, chN, chS, chRoof, chAltar, crossV, crossH, bell, pew);
+    this.scene.add(ch);
+    this.addCollider('ch_back', 'exterior', -16.2, 29.0, 0.6, 7.6);
+    this.addCollider('ch_n', 'exterior', -13.2, 25.4, 6.2, 0.6);
+    this.addCollider('ch_s', 'exterior', -13.2, 32.6, 6.2, 0.6);
+
+    // 3 Unlit Altar Candles
+    this.chapelCandleFlames = [];
+    ['c1', 'c2', 'c3'].forEach((cid, i) => {
+      const cz = 28.0 + i * 1.0;
+      const body = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.065, 0.34, 8),
+        new THREE.MeshStandardMaterial({ color: 0xe6d8b5, roughness: 0.75 })
+      );
+      body.position.set(-15.0, 1.22, cz);
+      const flame = new THREE.Mesh(
+        new THREE.SphereGeometry(0.055, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffa838 })
+      );
+      flame.position.set(-15.0, 1.44, cz);
+      flame.visible = false;
+      this.scene.add(body, flame);
+      this.chapelCandleFlames.push(flame);
+
+      this.interactables.push({
+        id: cid,
+        kind: 'chapel_candle',
+        floor: 'exterior',
+        label: `Light Altar Candle ${i + 1}/3`,
+        subtext: 'Requires Matchbox from the chapel confessional',
+        position: new THREE.Vector3(-14.3, 1.2, cz),
+        radius: 2.2,
+        mesh: body,
+      });
+    });
+
+    // Hidden Chapel Key (drops visible once 3 candles lit)
+    const ckGroup = new THREE.Group();
+    ckGroup.position.set(-15.0, 1.15, 29.0);
+    ckGroup.add(
+      new THREE.Mesh(
+        new THREE.TorusGeometry(0.11, 0.026, 8, 12),
+        new THREE.MeshStandardMaterial({ color: 0xc99c46, roughness: 0.35, metalness: 0.85 })
+      ),
+      makeGlowHalo(0xd99b52, 0.38)
+    );
+    ckGroup.visible = false;
+    this.scene.add(ckGroup);
+    this.chapelKeyNode = {
+      id: 'chapel_key_drop',
+      kind: 'crank_fuse', // reference overridden in sync
+      floor: 'exterior',
+      label: 'Chapel Key',
+      subtext: 'Unlocks the Tool Shed',
+      position: new THREE.Vector3(-15.0, 1.15, 29.0),
+      radius: 0,
+      mesh: ckGroup,
+      consumed: true,
+    };
+
+    // 3. Dry Well Courtyard (East: 13.2, 0, 22.8)
+    const wellRing = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.15, 1.25, 1.0, 12),
+      stoneMat
+    );
+    wellRing.position.set(13.2, 0.5, 22.8);
+    this.wellBucketMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.22, 0.36, 10),
+      yeroMat
+    );
+    this.wellBucketMesh.position.set(13.2, 1.65, 22.8);
+    this.scene.add(wellRing, this.wellBucketMesh);
+    this.addCollider('dry_well', 'exterior', 13.2, 22.8, 2.3, 2.3);
+
+    this.interactables.push({
+      id: 'well_winch',
+      kind: 'well_winch',
+      floor: 'exterior',
+      label: 'Hold [E] to Lower Dry Well Bucket',
+      subtext: 'Requires Outpost Key to unlock winch',
+      position: new THREE.Vector3(11.6, 1.0, 22.8),
+      radius: 2.8,
+      mesh: wellRing,
+    });
+
+    // Generator Fuel Can (appears after bucket lowered!)
+    const fuelGroup = new THREE.Group();
+    fuelGroup.position.set(11.6, 0.55, 22.8);
+    fuelGroup.add(
+      new THREE.Mesh(
+        new THREE.BoxGeometry(0.32, 0.44, 0.22),
+        new THREE.MeshStandardMaterial({ color: 0x7c201b, roughness: 0.6, metalness: 0.35 })
+      ),
+      makeGlowHalo(0xd97706, 0.4)
+    );
+    fuelGroup.visible = false;
+    this.scene.add(fuelGroup);
+    this.fuelCanNode = {
+      id: 'fuel_can',
+      kind: 'fuel_can',
+      floor: 'exterior',
+      label: 'Take Generator Fuel Can',
+      subtext: 'Pulled up from the cold mud at the bottom of the well',
+      position: new THREE.Vector3(11.6, 0.85, 22.8),
+      radius: 2.6,
+      mesh: fuelGroup,
+      hiddenUntilUnlocked: true,
+    };
+    this.interactables.push(this.fuelCanNode);
+
+    // 4. Tool Shed (West: -12.5, 0, 19.5)
+    const ts = new THREE.Group();
+    ts.position.set(-12.5, 0, 19.5);
+    const tsBack = new THREE.Mesh(new THREE.BoxGeometry(0.25, 2.6, 3.8), yeroMat);
+    tsBack.position.set(-1.6, 1.3, 0);
+    const tsNorth = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.6, 0.25), yeroMat);
+    tsNorth.position.set(0, 1.3, -1.8);
+    const tsSouth = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.6, 0.25), yeroMat);
+    tsSouth.position.set(0, 1.3, 1.8);
+    const tsRoof = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.14, 4.3), yeroMat);
+    tsRoof.position.set(0, 2.7, 0);
+    ts.add(tsBack, tsNorth, tsSouth, tsRoof);
+    this.scene.add(ts);
+    this.addCollider('ts_back', 'exterior', -14.1, 19.5, 0.4, 3.8);
+
+    // 5. Bahay na Bato Diesel Generator (6.8, 0, 19.5)
+    const genGroup = new THREE.Group();
+    genGroup.position.set(6.8, 0, 19.5);
+    const genBody = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.95, 0.95),
+      new THREE.MeshStandardMaterial({ color: 0x54221c, roughness: 0.62, metalness: 0.45 })
+    );
+    genBody.position.set(0, 0.5, 0);
+    genGroup.add(genBody, makeGlowHalo(0xd97706, 0.72));
+    this.scene.add(genGroup);
+    this.addCollider('generator', 'exterior', 6.8, 19.5, 1.6, 1.1);
+    this.interactables.push({
+      id: 'generator',
+      kind: 'generator',
+      floor: 'exterior',
+      label: 'Hold [E] to Crank Gate Generator',
+      subtext: 'Requires Fuel Can, Crank & Heavy Fuse',
+      position: new THREE.Vector3(5.8, 1.0, 19.5),
+      radius: 2.9,
+      mesh: genGroup,
+    });
+
+    this.addCollider('plaza_w', 'exterior', -20, 29, 1.5, 28);
+    this.addCollider('plaza_e', 'exterior', 20, 29, 1.5, 28);
+  }
+
+  // =========================================================================
+  // ZONES 3, 4 & 5: MULTI-FLOOR BAHAY NA BATO (Ground 0m, Upper +4.2m, Basement -1.8m)
+  // =========================================================================
+  private buildZone3And4And5BahayNaBato(): void {
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9, metalness: 0.05 });
+    const narraMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, roughness: 0.74, metalness: 0.08 });
+    const floorMat = new THREE.MeshStandardMaterial({ map: this.textures.floorPlanks, roughness: 0.62, metalness: 0.08 });
+    const capizMat = new THREE.MeshStandardMaterial({
+      map: this.textures.capizRed,
+      emissive: 0x7f1d1d,
+      emissiveMap: this.textures.capizRed,
+      emissiveIntensity: 1.35,
+      roughness: 0.4,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, color: 0x241c18, roughness: 0.75, metalness: 0.45 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.55, metalness: 0.82 });
+
+    // Ground floor slab
+    const gFloor = new THREE.Mesh(new THREE.BoxGeometry(26, 0.14, 28), floorMat);
+    gFloor.position.set(0, 0.0, 0);
+    gFloor.receiveShadow = true;
+    this.scene.add(gFloor);
+
+    // Upper floor slab (+4.2m) with cutout over the Grand Staircase (X: 1.8..4.4, Z: -6.5..1.5)
+    const uSlabW = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.22, 28), floorMat);
+    uSlabW.position.set(-5.6, 4.1, 0);
+    const uSlabE = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.22, 28), floorMat);
+    uSlabE.position.set(8.7, 4.1, 0);
+    const uSlabN = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 7.5), floorMat);
+    uSlabN.position.set(3.1, 4.1, -10.25);
+    const uSlabS = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 12.5), floorMat);
+    uSlabS.position.set(3.1, 4.1, 7.75);
+    this.scene.add(uSlabW, uSlabE, uSlabN, uSlabS);
+
+    // Roof above second floor
+    const hipRoof = new THREE.Mesh(new THREE.ConeGeometry(22.5, 5.2, 4), roofMat);
+    hipRoof.position.set(0, 10.6, 0);
+    hipRoof.rotation.y = Math.PI / 4;
+    this.scene.add(hipRoof);
+
+    // Glowing Red Capiz Windows
+    [-9.5, -4.8, 4.8, 9.5].forEach((cx) => {
+      const uWin = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.0, 0.2), capizMat);
+      uWin.position.set(cx, 6.0, 14.05);
+      const lWin = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.0, 0.25), capizMat);
+      lWin.position.set(cx, 2.25, 14.08);
+      this.scene.add(uWin, lWin);
+    });
+
+    // Motionless Elena silhouette behind 2nd-floor capiz window (revealed on Generator Start!)
+    this.upstairsElenaSilhouette = new THREE.Group();
+    const silMat = new THREE.MeshStandardMaterial({ color: 0x090808, roughness: 0.95 });
+    const st = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.3, 1.05, 8), silMat);
+    st.position.y = 0.55;
+    const sh = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 8), silMat);
+    sh.position.y = 1.22;
+    sh.rotation.z = 0.48;
+    this.upstairsElenaSilhouette.add(st, sh);
+    this.upstairsElenaSilhouette.position.set(4.8, 5.0, 14.18);
+    this.upstairsElenaSilhouette.visible = false;
+    this.scene.add(this.upstairsElenaSilhouette);
+
+    const addHouseWall = (
+      id: string,
+      floor: FloorLevel,
+      x: number,
+      yBase: number,
+      z: number,
+      w: number,
+      h: number,
+      d: number,
+      mat: THREE.Material
+    ) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      mesh.position.set(x, yBase + h / 2, z);
+      mesh.castShadow = !this.isSoftwareGl;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+      this.addCollider(id, floor, x, z, w, d);
+    };
+
+    // Exterior walls (Ground + Upper shell)
+    (['ground', 'upper'] as FloorLevel[]).forEach((fl) => {
+      const yb = fl === 'ground' ? 0 : 4.2;
+      addHouseWall(`${fl}_sl`, fl, -7.4, yb, 14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
+      addHouseWall(`${fl}_sr`, fl, 7.4, yb, 14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
+      addHouseWall(`${fl}_nl`, fl, -7.4, yb, -14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
+      addHouseWall(`${fl}_nr`, fl, 7.4, yb, -14, 11.2, 4.0, 0.55, fl === 'ground' ? stoneMat : narraMat);
+      addHouseWall(`${fl}_w`, fl, -13, yb, 0, 0.55, 4.0, 28, fl === 'ground' ? stoneMat : narraMat);
+      addHouseWall(`${fl}_e`, fl, 13, yb, 0, 0.55, 4.0, 28, fl === 'ground' ? stoneMat : narraMat);
+    });
+
+    // Ground-floor partitions (Sala center, Dining/Kitchen west, Servant Pantry east)
+    addHouseWall('g_w1', 'ground', -4.5, 0, 11.2, 0.35, 4.0, 5.4, narraMat);
+    addHouseWall('g_w2', 'ground', -4.5, 0, 2.0, 0.35, 4.0, 6.2, narraMat);
+    addHouseWall('g_e1', 'ground', 4.5, 0, 11.2, 0.35, 4.0, 5.4, narraMat);
+    addHouseWall('g_e2', 'ground', 4.5, 0, 2.0, 0.35, 4.0, 6.2, narraMat);
+
+    // Upper-floor partitions (Study NW, Master Bedroom NE, Front Balcony rail)
+    addHouseWall('u_w1', 'upper', -4.5, 4.2, -10.2, 0.35, 3.8, 7.2, narraMat);
+    addHouseWall('u_w2', 'upper', -4.5, 4.2, 4.5, 0.35, 3.8, 12.0, narraMat);
+    addHouseWall('u_e1', 'upper', 4.5, 4.2, -10.2, 0.35, 3.8, 7.2, narraMat);
+    addHouseWall('u_e2', 'upper', 4.5, 4.2, 4.5, 0.35, 3.8, 12.0, narraMat);
+
+    // Walkable Grand Staircase Ramp (East-Center: X 1.9..4.3, Z 1.5 -> -6.5, Y 0 -> 4.2)
+    const stairRamp = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.25, 9.0), narraMat);
+    stairRamp.position.set(3.1, 2.02, -2.5);
+    stairRamp.rotation.x = Math.atan2(4.2, 8.0);
+    this.scene.add(stairRamp);
+
+    // Grand Staircase Gate (locks ramp until Brass Crest used!)
+    this.stairGateMesh = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 0.16), ironMat);
+    this.stairGateMesh.position.set(3.1, 1.1, 1.5);
+    this.scene.add(this.stairGateMesh);
+    this.addCollider('stair_gate', 'ground', 3.1, 1.5, 2.6, 0.6, true);
+    this.interactables.push({
+      id: 'stair_gate',
+      kind: 'stair_gate',
+      floor: 'ground',
+      label: 'Unlock Grand Staircase Gate',
+      subtext: 'Requires Brass Crest from Servant’s Pantry (East Wing)',
+      position: new THREE.Vector3(3.1, 1.2, 2.3),
+      radius: 2.8,
+      mesh: this.stairGateMesh,
+    });
+
+    // Double Front & Rear Doors
+    const buildDoubleDoor = (zPos: number, colliderId: string) => {
+      const l = new THREE.Group();
+      l.position.set(-1.75, 0, zPos);
+      const lp = new THREE.Mesh(new THREE.BoxGeometry(1.72, 3.3, 0.22), narraMat);
+      lp.position.set(0.86, 1.65, 0);
+      l.add(lp);
+      const r = new THREE.Group();
+      r.position.set(1.75, 0, zPos);
+      const rp = new THREE.Mesh(new THREE.BoxGeometry(1.72, 3.3, 0.22), narraMat);
+      rp.position.set(-0.86, 1.65, 0);
+      r.add(rp);
+      this.scene.add(l, r);
+      this.addCollider(colliderId, 'ground', 0, zPos, 3.6, 0.55, true);
+      return [l, r] as const;
+    };
+    [this.frontDoorLeft, this.frontDoorRight] = buildDoubleDoor(14, 'front_door');
+    [this.rearDoorLeft, this.rearDoorRight] = buildDoubleDoor(-14, 'rear_door');
+
+    // Scratched-out 1924 Family Portrait in Grand Sala
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = 192;
+    pCanvas.height = 240;
+    const pctx = pCanvas.getContext('2d');
+    if (pctx) {
+      pctx.fillStyle = '#2c2218';
+      pctx.fillRect(0, 0, 192, 240);
+      pctx.fillStyle = '#5e4c38';
+      pctx.fillRect(14, 14, 164, 212);
+      pctx.fillStyle = '#1e1610';
+      pctx.beginPath();
+      pctx.ellipse(66, 94, 18, 22, 0, 0, Math.PI * 2);
+      pctx.ellipse(126, 96, 18, 22, 0, 0, Math.PI * 2);
+      pctx.fill();
+      pctx.fillRect(42, 118, 48, 96);
+      pctx.fillRect(102, 120, 48, 94);
+      pctx.strokeStyle = '#070606';
+      pctx.lineWidth = 5;
+      for (let s = 0; s < 5; s++) {
+        pctx.beginPath();
+        pctx.moveTo(106 + s * 6, 72);
+        pctx.lineTo(148 - s * 3, 122);
+        pctx.stroke();
+      }
+    }
+    const pTex = new THREE.CanvasTexture(pCanvas);
+    pTex.colorSpace = THREE.SRGBColorSpace;
+    const portrait = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.05, 1.35),
+      new THREE.MeshStandardMaterial({ map: pTex, roughness: 0.88 })
+    );
+    portrait.rotation.y = Math.PI / 2;
+    portrait.position.set(-4.26, 2.2, 2.4);
+    this.scene.add(portrait);
+
+    // Kitchen & Dining Table + Cold Rice Pot + Circling Dark Moths
+    const diningTable = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.88, 1.5), narraMat);
+    diningTable.position.set(-8.8, 0.5, 7.2);
+    const ricePot = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.18, 0.24, 12),
+      new THREE.MeshStandardMaterial({ color: 0x3b352f, roughness: 0.72 })
+    );
+    ricePot.position.set(-8.8, 1.06, 7.2);
+    this.scene.add(diningTable, ricePot);
+    this.addCollider('dining_table', 'ground', -8.8, 7.2, 2.6, 1.5);
+
+    const mothPos = new Float32Array(20 * 3);
+    for (let i = 0; i < 20; i++) {
+      const a = (i / 20) * Math.PI * 2;
+      mothPos[i * 3] = -8.8 + Math.cos(a) * 0.45;
+      mothPos[i * 3 + 1] = 1.35 + (i % 4) * 0.1;
+      mothPos[i * 3 + 2] = 7.2 + Math.sin(a) * 0.45;
+    }
+    const mothGeo = new THREE.BufferGeometry();
+    mothGeo.setAttribute('position', new THREE.BufferAttribute(mothPos, 3));
+    this.mothPoints = new THREE.Points(mothGeo, new THREE.PointsMaterial({ color: 0x161412, size: 0.08 }));
+    this.scene.add(this.mothPoints);
+
+    // Servant's Pantry Table (East Wing Ground Floor: 9.2, 0, 8.2) — Brass Crest!
+    const pantryTable = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 1.2), narraMat);
+    pantryTable.position.set(9.2, 0.45, 8.2);
+    this.scene.add(pantryTable);
+
+    // Second Floor: Master Bedroom Rocking Chair + Elena's Wedding Veil (Y = 4.2)
+    this.rockingChairGroup = new THREE.Group();
+    this.rockingChairGroup.position.set(9.5, 4.22, -5.8);
+    this.rockingChairGroup.rotation.y = -Math.PI / 2.6;
+    const cSeat = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.08, 0.72), narraMat);
+    cSeat.position.y = 0.52;
+    const cBack = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.92, 0.08), narraMat);
+    cBack.position.set(0, 0.98, -0.32);
+    const veil = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.68, 1.15, 2, 3),
+      new THREE.MeshStandardMaterial({ color: 0x7d776b, roughness: 0.94, side: THREE.DoubleSide })
+    );
+    veil.position.set(0, 0.95, -0.22);
+    veil.rotation.x = -0.22;
+    this.rockingChairGroup.add(cSeat, cBack, veil);
+    this.scene.add(this.rockingChairGroup);
+
+    // Second Floor: Study / Library Wall Plaque (1924)
+    const studyDesk = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.9, 0.95), narraMat);
+    studyDesk.position.set(-9.4, 4.65, -5.8);
+    const plaqueMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.65, 0.42, 0.12),
+      new THREE.MeshStandardMaterial({ color: 0xc29843, roughness: 0.35, metalness: 0.85 })
+    );
+    plaqueMesh.position.set(-9.4, 5.5, -6.15);
+    this.scene.add(studyDesk, plaqueMesh);
+    this.interactables.push({
+      id: 'study_plaque',
+      kind: 'study_plaque',
+      floor: 'upper',
+      label: 'Align Ancestral Wall Plaque (4 Dates)',
+      subtext: 'Opens hidden shelf holding Amulet #3 (Crossed Key)',
+      position: new THREE.Vector3(-9.4, 5.2, -5.2),
+      radius: 2.6,
+      mesh: plaqueMesh,
+    });
+
+    // Second Floor Balcony Broken Case (holds FAKE Cracked Eye!)
+    const casePed = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.92, 0.85), narraMat);
+    casePed.position.set(0, 4.66, 11.4);
+    this.scene.add(casePed);
+
+    // Basement Trapdoor (Center-West: X -1.4, Z -6.5) -> Stone Cellar Oracion Altar (Y = -1.8)
+    this.trapdoorMesh = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 0.18), ironMat);
+    this.trapdoorMesh.position.set(-1.4, 1.1, -6.5);
+    this.scene.add(this.trapdoorMesh);
+    this.addCollider('trapdoor', 'ground', -1.4, -6.5, 2.6, 0.6, true);
+    this.interactables.push({
+      id: 'trapdoor',
+      kind: 'trapdoor',
+      floor: 'ground',
+      label: 'Unlock Basement Trapdoor (4-Dial Brass Lock)',
+      subtext: 'Code revealed in the Study Confession / 1924 pact',
+      position: new THREE.Vector3(-1.4, 1.1, -5.6),
+      radius: 2.8,
+      mesh: this.trapdoorMesh,
+    });
+
+    // Basement Oracion Stone Altar (X: -1.4, Z: -10.8)
+    const altarGroup = new THREE.Group();
+    altarGroup.position.set(-1.4, 0, -10.8);
+    const altarPed = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.05, 1.25), stoneMat);
+    altarPed.position.y = 0.52;
+    const altarCloth = new THREE.Mesh(
+      new THREE.BoxGeometry(2.48, 0.12, 1.32),
+      new THREE.MeshStandardMaterial({ color: 0x4a1111, roughness: 0.92 })
+    );
+    altarCloth.position.y = 1.06;
+    altarGroup.add(altarPed, altarCloth);
+    this.scene.add(altarGroup);
+    this.addCollider('oracion_altar', 'ground', -1.4, -10.8, 2.4, 1.3);
+    this.interactables.push({
+      id: 'oracion_altar',
+      kind: 'altar',
+      floor: 'ground',
+      label: 'Place 3 True Brass Amulets on Oracion Altar',
+      subtext: 'Unlocks Lola Soling’s Final Letter beneath the stone',
+      position: new THREE.Vector3(-1.4, 1.1, -9.8),
+      radius: 2.8,
+      mesh: altarGroup,
+    });
+
+    // Lola's Final Letter / Scroll (revealed after altar consecrated!)
+    const scrollGroup = new THREE.Group();
+    scrollGroup.position.set(-1.4, 1.22, -10.65);
+    const scrollRoll = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 0.42, 10),
+      new THREE.MeshStandardMaterial({ color: 0xd8c69a, roughness: 0.88 })
+    );
+    scrollRoll.rotation.z = Math.PI / 2;
+    scrollGroup.add(scrollRoll, makeGlowHalo(0xf59e0b, 0.36));
+    scrollGroup.visible = false;
+    this.scene.add(scrollGroup);
+    this.interactables.push({
+      id: 'ritual_scroll',
+      kind: 'ritual_scroll',
+      floor: 'ground',
+      label: "Read Lola's Final Letter (Note #8)",
+      subtext: 'Triggers the storm blackout — be ready to run!',
+      position: new THREE.Vector3(-1.4, 1.22, -9.8),
+      radius: 2.8,
+      mesh: scrollGroup,
+      hiddenUntilUnlocked: true,
+    });
+
+    // 5 Narra Aparador Hiding Wardrobes (Ground & Upper Floors!)
+    const aparadorDefs: { id: string; floor: FloorLevel; x: number; y: number; z: number; rotY: number }[] = [
+      { id: 'ap_sala', floor: 'ground', x: -3.7, y: 0, z: 10.6, rotY: Math.PI / 2 },
+      { id: 'ap_dining', floor: 'ground', x: -12.1, y: 0, z: 6.2, rotY: Math.PI / 2 },
+      { id: 'ap_pantry', floor: 'ground', x: 12.1, y: 0, z: 6.8, rotY: -Math.PI / 2 },
+      { id: 'ap_study', floor: 'upper', x: -12.1, y: 4.2, z: -7.5, rotY: Math.PI / 2 },
+      { id: 'ap_master', floor: 'upper', x: 12.1, y: 4.2, z: -7.5, rotY: -Math.PI / 2 },
+    ];
+    aparadorDefs.forEach((ap) => {
+      const g = new THREE.Group();
+      g.position.set(ap.x, ap.y, ap.z);
+      g.rotation.y = ap.rotY;
+      const apBody = new THREE.Mesh(new THREE.BoxGeometry(1.35, 2.45, 0.9), narraMat);
+      apBody.position.set(0, 1.22, 0);
+      const apTop = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.18, 1.02), narraMat);
+      apTop.position.set(0, 2.48, 0);
+      g.add(apBody, apTop);
+      this.scene.add(g);
+      const fx = Math.sin(ap.rotY);
+      const fz = Math.cos(ap.rotY);
+      this.interactables.push({
+        id: ap.id,
+        kind: 'aparador',
+        floor: ap.floor,
+        label: 'Hide inside Narra Aparador',
+        subtext: 'Stay concealed from Elena — tap [Space] on heartbeat cue',
+        position: new THREE.Vector3(ap.x + fx * 1.0, ap.y + 1.3, ap.z + fz * 1.0),
+        radius: 2.3,
+        mesh: g,
+        hidePos: new THREE.Vector3(ap.x + fx * 0.2, ap.y + 1.55, ap.z + fz * 0.2),
+        exitPos: new THREE.Vector3(ap.x + fx * 1.35, ap.y + 1.68, ap.z + fz * 1.35),
+        hideYaw: ap.rotY + Math.PI,
+      });
+    });
+  }
+
+  // =========================================================================
+  // ZONE 6: COURTYARD, BAMBOO MAZE & GIANT BALETE CLEARING (Ch. 6–8)
+  // =========================================================================
+  private buildZone6CourtyardMazeAndBalete(): void {
+    const barkMat = new THREE.MeshStandardMaterial({ map: this.textures.baleteBark, roughness: 0.94, metalness: 0.04 });
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x0b120d, roughness: 0.95 });
+    const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, roughness: 0.9 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.52, metalness: 0.82 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, color: 0x36281e, roughness: 0.9 });
+
+    // 2-Switch Back Gate at Z = -32.0 leading into Bamboo Grove
+    this.backGateLeft = new THREE.Group();
+    this.backGateLeft.position.set(-1.8, 0, -32.0);
+    const backGateLeftMesh = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.8, 0.2), ironMat);
+    backGateLeftMesh.position.set(0.88, 1.4, 0);
+    this.backGateLeft.add(backGateLeftMesh);
+    this.backGateRight = new THREE.Group();
+    this.backGateRight.position.set(1.8, 0, -32.0);
+    const backGateRightMesh = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.8, 0.2), ironMat);
+    backGateRightMesh.position.set(-0.88, 1.4, 0);
+    this.backGateRight.add(backGateRightMesh);
+    this.scene.add(this.backGateLeft, this.backGateRight);
+    this.addCollider('back_gate_l', 'exterior', -11.5, -32.0, 16.5, 0.8);
+    this.addCollider('back_gate_r', 'exterior', 11.5, -32.0, 16.5, 0.8);
+    this.addCollider('back_gate_door', 'exterior', 0, -32.0, 4.0, 0.6, true);
+
+    [
+      { id: 'sw_left', label: 'Flip West Back Gate Switch', x: -8.5, z: -30.8 },
+      { id: 'sw_right', label: 'Flip East Back Gate Switch', x: 8.5, z: -30.8 },
+    ].forEach((sw) => {
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 1.25, 0.45),
+        new THREE.MeshStandardMaterial({ color: 0x6b201b, roughness: 0.5, metalness: 0.6 })
+      );
+      box.position.set(sw.x, 0.62, sw.z);
+      this.scene.add(box);
+      this.interactables.push({
+        id: sw.id,
+        kind: 'back_gate_switch',
+        floor: 'exterior',
+        label: sw.label,
+        subtext: 'Both switches open the Bamboo Grove gate',
+        position: new THREE.Vector3(sw.x, 1.1, sw.z + 0.6),
+        radius: 2.6,
+        mesh: box,
+      });
+    });
+
+    // Instanced Bamboo Perimeter + Maze (Z: -33 .. -59)
+    const bambooMat = new THREE.MeshStandardMaterial({ map: this.textures.bambooStalk, roughness: 0.78, metalness: 0.05 });
+    const stalkGeo = new THREE.CylinderGeometry(0.09, 0.13, 8.8, 6);
+    stalkGeo.translate(0, 4.4, 0);
+    const positions: [number, number, number][] = [];
+
+    for (let z = -88; z <= 58; z += 2.6) {
+      positions.push([-22.5 - Math.random() * 6, 0, z]);
+      positions.push([22.5 + Math.random() * 6, 0, z]);
+    }
+    const mazeWalls: { x: number; z: number; w: number; d: number }[] = [
+      { x: -11.5, z: -38.5, w: 9.0, d: 2.2 },
+      { x: 11.5, z: -38.5, w: 9.0, d: 2.2 },
+      { x: 0, z: -45.5, w: 8.5, d: 2.2 },
+      { x: -12.5, z: -52.5, w: 8.0, d: 2.2 },
+      { x: 12.5, z: -52.5, w: 8.0, d: 2.2 },
+    ];
+    mazeWalls.forEach((mw, idx) => {
+      this.addCollider(`maze_${idx}`, 'exterior', mw.x, mw.z, mw.w - 0.5, mw.d - 0.4);
+      const count = Math.floor(mw.w * 2.2);
+      for (let i = 0; i < count; i++) {
+        positions.push([mw.x + (Math.random() - 0.5) * mw.w, 0, mw.z + (Math.random() - 0.5) * mw.d]);
+      }
+    });
+
+    const bambooInst = new THREE.InstancedMesh(stalkGeo, bambooMat, positions.length);
+    bambooInst.frustumCulled = false;
+    const tint = new THREE.Color();
+    positions.forEach(([x, y, z], i) => {
+      _dummyPos.set(x, y, z);
+      _dummyEuler.set((Math.random() - 0.5) * 0.14, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.14);
+      _dummyQuat.setFromEuler(_dummyEuler);
+      const s = 0.85 + Math.random() * 0.35;
+      _dummyScale.set(s, 0.85 + Math.random() * 0.45, s);
+      _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
+      bambooInst.setMatrixAt(i, _dummyMatrix);
+      tint.setHSL(0.26 + (Math.random() - 0.5) * 0.04, 0.22, 0.22 + Math.random() * 0.1);
+      bambooInst.setColorAt(i, tint);
+    });
+    bambooInst.instanceMatrix.needsUpdate = true;
+    if (bambooInst.instanceColor) bambooInst.instanceColor.needsUpdate = true;
+    this.bambooInstMesh = bambooInst;
+    this.scene.add(bambooInst);
+
+    // Red Cloth Ribbons (ZERO PointLights — emissive fabric only!)
+    const ribbonMat = new THREE.MeshStandardMaterial({
+      color: 0x991b1b,
+      emissive: 0x5c1111,
+      emissiveIntensity: 0.65,
+      roughness: 0.85,
+      side: THREE.DoubleSide,
+    });
+    [
+      [0, -35.5], [-5.2, -41.5], [5.2, -41.5], [-7.2, -48.5], [7.2, -48.5], [0, -56.5],
+    ].forEach(([rx, rz]) => {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.3, 6), bambooMat);
+      post.position.set(rx, 1.15, rz);
+      const rib = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.78), ribbonMat);
+      rib.position.set(rx, 1.72, rz + 0.09);
+      this.hangingRibbons.push(rib);
+      this.scene.add(post, rib);
+    });
+
+    // Tall Cogon Stealth Grass Patches (Courtyard, Maze & Balete Clearing)
+    this.tallGrassZones = [
+      { x: -6.2, z: -20.5, r: 2.8 },
+      { x: 6.2, z: -21.5, r: 2.8 },
+      { x: -6.8, z: -27.5, r: 2.6 },
+      { x: 6.8, z: -27.5, r: 2.6 },
+      { x: -8.5, z: -42.5, r: 2.5 },
+      { x: 8.5, z: -49.5, r: 2.5 },
+      { x: -9.0, z: -66.5, r: 2.8 },
+      { x: 9.0, z: -66.5, r: 2.8 },
+    ];
+    const bladeGeo = new THREE.ConeGeometry(0.11, 1.55, 4);
+    bladeGeo.translate(0, 0.77, 0);
+    const grassInst = new THREE.InstancedMesh(
+      bladeGeo,
+      new THREE.MeshStandardMaterial({ color: 0x1e2e16, roughness: 0.92 }),
+      this.tallGrassZones.length * 32
+    );
+    grassInst.frustumCulled = false;
+    let gi = 0;
+    this.tallGrassZones.forEach((gz) => {
+      for (let b = 0; b < 32; b++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * gz.r;
+        _dummyPos.set(gz.x + Math.cos(a) * r, 0, gz.z + Math.sin(a) * r);
+        _dummyEuler.set((Math.random() - 0.5) * 0.3, Math.random() * Math.PI, (Math.random() - 0.5) * 0.3);
+        _dummyQuat.setFromEuler(_dummyEuler);
+        const s = 0.8 + Math.random() * 0.45;
+        _dummyScale.set(s, s, s);
+        _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
+        grassInst.setMatrixAt(gi++, _dummyMatrix);
+      }
+    });
+    grassInst.instanceMatrix.needsUpdate = true;
+    this.grassInstMesh = grassInst;
+    this.scene.add(grassInst);
+
+    // Massive Gnarled Giant Balete Tree (0, 0, -72)
+    const baleteGroup = new THREE.Group();
+    baleteGroup.position.set(0, 0, -72);
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 3.3, 12.5, 12), barkMat);
+    trunk.position.y = 6.0;
+    baleteGroup.add(trunk);
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + 0.3;
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(a) * 1.5, 9.8, Math.sin(a) * 1.5),
+        new THREE.Vector3(Math.cos(a) * 4.6, 6.2, Math.sin(a) * 4.6),
+        new THREE.Vector3(Math.cos(a) * 5.2, 2.2, Math.sin(a) * 5.2),
+        new THREE.Vector3(Math.cos(a) * 4.6, 0, Math.sin(a) * 4.6),
+      ]);
+      baleteGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.28, 7, false), barkMat));
+    }
+    [[0, 12.8, 0, 7.2], [-4.5, 11.0, 2.8, 5.0], [4.5, 11.2, -2.5, 5.2]].forEach(([cx, cy, cz, r]) => {
+      const c = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), canopyMat);
+      c.position.set(cx, cy, cz);
+      c.scale.set(1.2, 0.58, 1.2);
+      baleteGroup.add(c);
+    });
+    this.scene.add(baleteGroup);
+    this.addCollider('balete_trunk', 'exterior', 0, -72, 5.0, 5.0);
+
+    // Lola Soling's Dropped Knit Shawl (-3.2, 0.42, -67.5)
+    const shawlGroup = new THREE.Group();
+    shawlGroup.position.set(-3.2, 0.42, -67.5);
+    const shawlMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.9, 0.65),
+      new THREE.MeshStandardMaterial({ color: 0x8f6b50, roughness: 0.94, side: THREE.DoubleSide })
+    );
+    shawlMesh.rotation.set(-Math.PI / 2.6, 0, 0.4);
+    shawlGroup.add(shawlMesh, makeGlowHalo(0xd99b52, 0.55));
+    this.scene.add(shawlGroup);
+    this.interactables.push({
+      id: 'lola_shawl',
+      kind: 'shawl',
+      floor: 'exterior',
+      label: "Inspect Lola Soling's Dropped Shawl",
+      subtext: 'Left beneath the aerial roots',
+      position: new THREE.Vector3(-3.2, 0.6, -67.0),
+      radius: 2.6,
+      mesh: shawlGroup,
+    });
+
+    // Cleansing Brazier (0, 0, -64.5)
+    const brazierGroup = new THREE.Group();
+    brazierGroup.position.set(0, 0, -64.5);
+    const brazierBase = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.32, 0.92, 8), stoneMat);
+    brazierBase.position.set(0, 0.46, 0);
+    const brazierBowl = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.46, 0.28, 0.3, 8),
+      new THREE.MeshStandardMaterial({ color: 0x35291d, metalness: 0.72, roughness: 0.45 })
+    );
+    brazierBowl.position.set(0, 1.06, 0);
+    brazierGroup.add(brazierBase, brazierBowl);
+    this.scene.add(brazierGroup);
+    this.addCollider('balete_altar', 'exterior', 0, -64.5, 2.2, 2.2);
+    this.interactables.push({
+      id: 'balete_altar',
+      kind: 'balete_altar',
+      floor: 'exterior',
+      label: 'Light Cleansing Brazier',
+      subtext: 'Requires 3 Blessed Incense Sticks & 3 true brass amulets',
+      position: new THREE.Vector3(0, 1.1, -63.4),
+      radius: 3.4,
+      mesh: brazierGroup,
+    });
+
+    // Elena's Grave Marker (-5.5, 0, -72.0 — Secret Ending 6)
+    const graveGroup = new THREE.Group();
+    graveGroup.position.set(-5.5, 0, -72.0);
+    const mound = new THREE.Mesh(
+      new THREE.SphereGeometry(0.95, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0x26211c, roughness: 0.95 })
+    );
+    mound.scale.set(0.85, 0.32, 1.4);
+    const cv = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.05, 0.08), woodMat);
+    cv.position.set(0, 0.55, -0.65);
+    const ch = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.1, 0.08), woodMat);
+    ch.position.set(0, 0.78, -0.65);
+    graveGroup.add(mound, cv, ch, makeGlowHalo(0xa5d8eb, 0.6));
+    this.scene.add(graveGroup);
+    this.interactables.push({
+      id: 'elena_grave',
+      kind: 'elena_grave',
+      floor: 'exterior',
+      label: "Elena's Grave Marker (Offer 3 Sampaguita)",
+      subtext: 'Secret Folklore Ending 6',
+      position: new THREE.Vector3(-5.5, 0.8, -71.2),
+      radius: 2.9,
+      mesh: graveGroup,
+    });
+
+    // North Dawn Gate & Iron Gate Sacrifice Lever (Z = -83.5)
+    [-3.2, 3.2].forEach((gx) => {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.85, 4.2, 0.85), stoneMat);
+      p.position.set(gx, 2.1, -83.5);
+      this.scene.add(p);
+    });
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.45, 0.65), ironMat);
+    beam.position.set(0, 4.1, -83.5);
+    this.scene.add(beam);
+    this.interactables.push({
+      id: 'dawn_gate',
+      kind: 'dawn_gate',
+      floor: 'exterior',
+      label: 'Cross the Dawn Gate to Escape',
+      subtext: 'Requires Cleansing Brazier ritual (3/3)',
+      position: new THREE.Vector3(0, 1.4, -82.2),
+      radius: 3.4,
+      mesh: beam,
+    });
+
+    const lever = new THREE.Mesh(
+      new THREE.BoxGeometry(0.45, 1.35, 0.45),
+      new THREE.MeshStandardMaterial({ color: 0x8c1d1d, roughness: 0.48, metalness: 0.65 })
+    );
+    lever.position.set(3.8, 0.68, -81.0);
+    this.scene.add(lever);
+    this.interactables.push({
+      id: 'sacrifice_lever',
+      kind: 'sacrifice_lever',
+      floor: 'exterior',
+      label: 'Pull Iron Gate Lever (Ending 2: Sacrifice)',
+      subtext: 'Seal yourself inside with the Tikbalang so teammates escape',
+      position: new THREE.Vector3(3.8, 1.2, -80.4),
+      radius: 2.6,
+      mesh: lever,
+    });
+
+    this.addCollider('balete_n', 'exterior', 0, -85.0, 44, 1.5);
+    this.addCollider('balete_w', 'exterior', -21.0, -58.0, 1.5, 58);
+    this.addCollider('balete_e', 'exterior', 21.0, -58.0, 1.5, 58);
+  }
+
+  // =========================================================================
+  // PRE-ALLOCATED COLLECTIBLES & NOTES (ZERO PointLights, Zero Runtime Alloc!)
+  // =========================================================================
+  private buildCollectiblesAndNotes(): void {
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd4a038,
+      emissive: 0x5c3a0a,
+      emissiveIntensity: 0.48,
+      roughness: 0.35,
+      metalness: 0.85,
+    });
+    const paperMat = new THREE.MeshStandardMaterial({
+      color: 0xe3d1a4,
+      emissive: 0x423010,
+      emissiveIntensity: 0.35,
+      roughness: 0.9,
+    });
+    const flowerMat = new THREE.MeshStandardMaterial({
+      color: 0xe8e6de,
+      emissive: 0x7ab8c9,
+      emissiveIntensity: 0.48,
+      roughness: 0.6,
+    });
+
+    const addSimplePickup = (
+      id: string,
+      kind: InteractableNode['kind'],
+      floor: FloorLevel,
+      label: string,
+      subtext: string,
+      pos: [number, number, number],
+      color: number,
+      opts?: { shape?: 'box' | 'disc' | 'key' | 'flower' | 'stick'; isFake?: boolean; diaryEntry?: DiaryEntry }
+    ) => {
+      const g = new THREE.Group();
+      g.position.set(...pos);
+      const shape = opts?.shape ?? 'disc';
+      if (shape === 'box') {
+        g.add(new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.08, 0.4), paperMat));
+      } else if (shape === 'key') {
+        g.add(new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.028, 8, 12), brassMat));
+      } else if (shape === 'flower') {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.05, 8, 14), flowerMat);
+        ring.rotation.x = Math.PI / 2;
+        g.add(ring);
+      } else if (shape === 'stick') {
+        const stick = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.03, 0.03, 0.48, 8),
+          new THREE.MeshStandardMaterial({ color: 0xb03030, emissive: 0xd97706, emissiveIntensity: 0.5 })
+        );
+        stick.rotation.z = 0.25;
+        g.add(stick);
+      } else {
+        g.add(
+          new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.16, 0),
+            new THREE.MeshStandardMaterial({
+              color,
+              emissive: opts?.isFake ? 0x5c1111 : color,
+              emissiveIntensity: 0.4,
+              roughness: opts?.isFake ? 0.88 : 0.3,
+              metalness: opts?.isFake ? 0.1 : 0.85,
+            })
+          )
+        );
+      }
+      g.add(makeGlowHalo(color, 0.38));
+      this.scene.add(g);
+
+      this.interactables.push({
+        id,
+        kind,
+        floor,
+        label,
+        subtext,
+        position: new THREE.Vector3(...pos),
+        radius: 2.5,
+        mesh: g,
+        isFake: opts?.isFake,
+        diaryEntry: opts?.diaryEntry,
+      });
+    };
+
+    // Chapter 1 items
+    addSimplePickup('lola_watch', 'watch', 'exterior', "Pick up Lola Soling's Pocket Watch", 'Stopped at 3:00 AM', [-6.2, 0.6, 48.3], 0xd4a038, { shape: 'disc' });
+    addSimplePickup('bolt_cutters', 'bolt_cutters', 'exterior', 'Take Bolt Cutters', 'Cuts the chain on the Barrio Archway Gate', [12.2, 0.98, 48.9], 0xd97706, { shape: 'key' });
+
+    // Chapter 2 items
+    addSimplePickup('outpost_key', 'outpost_key', 'exterior', 'Take Outpost Key', 'Unlocks the Dry Well winch', [13.2, 0.96, 32.8], 0xd4a038, { shape: 'key' });
+    addSimplePickup('matchbox', 'matchbox', 'exterior', 'Take Confessional Matchbox', 'Lights the 3 chapel altar candles', [-14.8, 0.9, 31.8], 0xd97706, { shape: 'box' });
+    addSimplePickup('crank_fuse', 'crank_fuse', 'exterior', 'Take Generator Crank & Heavy Fuse', 'Tool Shed — restores power to the Bahay na Bato gate', [-13.2, 0.92, 19.5], 0xd4a038, { shape: 'key' });
+
+    // Chapter 3 & 4 items (Ground Floor & Upper Floor)
+    addSimplePickup('brass_crest', 'brass_crest', 'ground', 'Take Brass Crest', 'Unlocks the Grand Staircase Gate', [9.2, 0.98, 8.2], 0xd4a038, { shape: 'key' });
+    addSimplePickup('amulet_sun', 'amulet', 'ground', 'Take Amulet #1 (Sun Anting-Anting)', 'Inside the cold rice pot — genuine brass', [-8.8, 1.24, 7.2], 0xd4a038, { isFake: false });
+    addSimplePickup('amulet_moon', 'amulet', 'upper', 'Take Amulet #2 (Crescent Moon)', 'Master Bedroom vanity — genuine silver-brass', [8.8, 5.1, -9.8], 0xb8c2cc, { isFake: false });
+    addSimplePickup('amulet_key', 'amulet', 'upper', 'Take Amulet #3 (Crossed Key)', 'Hidden Study shelf — genuine brass', [-10.2, 5.1, -9.4], 0xd9b36c, { isFake: false });
+    addSimplePickup('amulet_cracked_eye', 'amulet', 'upper', 'Take Amulet #4 (Cracked Eye — Balete Bark)', 'Balcony display case — feels cold and cursed...', [0, 5.2, 11.4], 0x991b1b, { isFake: true });
+
+    // Chapter 7: 3 Blessed Incense Sticks in Bamboo Maze sub-clearings
+    addSimplePickup('incense_1', 'incense', 'exterior', 'Take Blessed Incense Stick (1/3)', 'West red-ribbon clearing', [-9.2, 0.65, -42.5], 0xd97706, { shape: 'stick' });
+    addSimplePickup('incense_2', 'incense', 'exterior', 'Take Blessed Incense Stick (2/3)', 'East red-ribbon clearing', [9.2, 0.65, -49.5], 0xd97706, { shape: 'stick' });
+    addSimplePickup('incense_3', 'incense', 'exterior', 'Take Blessed Incense Stick (3/3)', 'North maze bend', [0, 0.65, -55.5], 0xd97706, { shape: 'stick' });
+
+    // 3 Hidden White Sampaguita Garlands (Ending 6)
+    addSimplePickup('sampaguita_chapel', 'sampaguita', 'exterior', 'Gather Sampaguita Offering #1', 'Chapel back pew', [-11.8, 0.64, 31.3], 0xa5d8eb, { shape: 'flower' });
+    addSimplePickup('sampaguita_kitchen', 'sampaguita', 'ground', 'Gather Sampaguita Offering #2', 'Kitchen windowsill', [-12.1, 1.2, 9.6], 0xa5d8eb, { shape: 'flower' });
+    addSimplePickup('sampaguita_bedroom', 'sampaguita', 'upper', 'Gather Sampaguita Offering #3', 'Master Bedroom window sill', [12.1, 5.3, -7.8], 0xa5d8eb, { shape: 'flower' });
+
+    // Notes #1–#7 (Note #8 is the Basement Ritual Scroll)
+    const notePlacements: { id: string; floor: FloorLevel; pos: [number, number, number] }[] = [
+      { id: 'note_telegram', floor: 'exterior', pos: [-5.5, 0.58, 49.0] },
+      { id: 'note_storekeeper', floor: 'exterior', pos: [12.2, 0.98, 50.1] },
+      { id: 'note_logbook', floor: 'exterior', pos: [13.2, 0.96, 34.1] },
+      { id: 'note_diary_1', floor: 'ground', pos: [0.6, 1.05, 6.2] },
+      { id: 'note_diary_2', floor: 'ground', pos: [-7.8, 1.05, 7.2] },
+      { id: 'note_diary_3', floor: 'upper', pos: [10.6, 5.1, -5.8] },
+      { id: 'note_confession', floor: 'upper', pos: [-8.6, 5.1, -9.4] },
+    ];
+    notePlacements.forEach((np) => {
+      const entry = STORY_NOTES.find((n) => n.id === np.id);
+      if (!entry) return;
+      addSimplePickup(entry.id, 'diary', np.floor, `Read: ${entry.title}`, entry.location, np.pos, 0xd99b52, { shape: 'box', diaryEntry: entry });
+    });
+  }
+
+  private buildAtmosphereParticles(): void {
+    const rainCount = this.isSoftwareGl ? 600 : 1500;
+    const rainPos = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      rainPos[i * 3] = (Math.random() - 0.5) * 70;
+      rainPos[i * 3 + 1] = Math.random() * 20;
+      rainPos[i * 3 + 2] = (Math.random() - 0.5) * 140 - 15;
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+    this.rainPoints = new THREE.Points(
+      rainGeo,
+      new THREE.PointsMaterial({ color: 0x8ba0b5, size: 0.1, transparent: true, opacity: 0.36, depthWrite: false })
+    );
+    this.scene.add(this.rainPoints);
+
+    const sporePos = new Float32Array(110 * 3);
+    for (let i = 0; i < 110; i++) {
+      sporePos[i * 3] = (Math.random() - 0.5) * 28;
+      sporePos[i * 3 + 1] = 0.5 + Math.random() * 7;
+      sporePos[i * 3 + 2] = -72 + (Math.random() - 0.5) * 24;
+    }
+    const sporeGeo = new THREE.BufferGeometry();
+    sporeGeo.setAttribute('position', new THREE.BufferAttribute(sporePos, 3));
+    this.sporePoints = new THREE.Points(
+      sporeGeo,
+      new THREE.PointsMaterial({
+        color: 0xd9b36c,
+        size: 0.12,
+        transparent: true,
+        opacity: 0.45,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.scene.add(this.sporePoints);
+  }
+
+  private setupEntities(): void {
+    // Pre-build ALL 3 dark matte PBR entities ONCE at startup (hidden until stage cue!)
+    const kaperosa = new FolkloreEntity('entity_kaperosa', 'kaperosa', [
+      new THREE.Vector3(0, 0, -2.5),
+      new THREE.Vector3(-8.4, 0, 7.2),
+      new THREE.Vector3(0, 0, 9.0),
+      new THREE.Vector3(8.5, 0, 7.2),
+      new THREE.Vector3(8.5, 4.2, -5.5),
+      new THREE.Vector3(-8.5, 4.2, -5.5),
+    ]);
+    this.scene.add(kaperosa.group);
+    this.entities.push(kaperosa);
+
+    const manananggal = new FolkloreEntity('entity_manananggal', 'manananggal', [
+      new THREE.Vector3(-12.5, 0, -18.5),
+      new THREE.Vector3(12.5, 0, -20.5),
+      new THREE.Vector3(13.0, 0, -27.5),
+      new THREE.Vector3(-13.0, 0, -27.0),
+    ]);
+    this.scene.add(manananggal.group);
+    this.entities.push(manananggal);
+
+    const tikbalang = new FolkloreEntity('entity_tikbalang', 'tikbalang', [
+      new THREE.Vector3(-8.5, 0, -40.0),
+      new THREE.Vector3(8.5, 0, -42.5),
+      new THREE.Vector3(9.5, 0, -56.0),
+      new THREE.Vector3(-9.5, 0, -68.0),
+      new THREE.Vector3(9.5, 0, -68.0),
+    ]);
+    this.scene.add(tikbalang.group);
+    this.entities.push(tikbalang);
+  }
+
+  // =========================================================================
+  // Public Control API
+  // =========================================================================
+
+  public startSession(params: {
+    playerName: string;
+    isAuthoritative: boolean;
+    progress: WorldProgressState;
+  }): void {
+    this.localPlayerName = params.playerName;
+    this.isAuthoritative = params.isAuthoritative;
+    this.progress = params.progress;
+    this.playing = true;
+    this.paused = false;
+
+    this.playerPos.set((Math.random() - 0.5) * 1.4, 1.68, 52.5);
+    this.currentFloor = 'exterior';
+    this.yaw = 0;
+    this.pitch = 0;
+    this.stamina = 100;
+    this.sanity = 100;
+    this.flashlightOn = true;
+    this.isCrouching = false;
+    this.isHiding = false;
+    this.currentAparador = null;
+    this.grabsRemaining = 3;
+    this.downed = false;
+    this.isZooming = false;
+    this.currentFov = 72;
+    this.cameraRoll = 0;
+    this.nextScareTimer = 45 + Math.random() * 45;
+    this.shadowDashTimer = 0;
+    this.shadowDashMesh.visible = false;
+    this.fakeFootstepsLeft = 0;
+    this.activeDiary = null;
+    this.studyLockOpen = false;
+    this.trapdoorLockOpen = false;
+    this.brazierChoiceOpen = false;
+    this.heartbeatGameActive = false;
+    this.heartbeatFeedback = null;
+    this.holdProgress = 0;
+    this.holdLabel = null;
+    this.holdTargetId = null;
+    this.jumpscareTimer = 0;
+    this.jumpscareEntity = null;
+    this.crimsonFlash = 0;
+    this.dawnBlend = 0;
+    this.outpostDoorScareDone = false;
+    this.rockingChairTriggered = false;
+    this.rockingChairAmp = 0;
+    this.upstairsElenaSilhouette.visible = false;
+    this.chapelCandleFlames.forEach((f) => {
+      f.visible = false;
+      (f.material as THREE.MeshBasicMaterial).color.setHex(0xffa838);
+    });
+    this.chapelLight.color.setHex(0xff8c24);
+    this.entities.forEach((e) => e.resetPosition());
+    this.interactables.forEach((it) => {
+      it.consumed = false;
+      it.mesh.visible = !it.hiddenUntilUnlocked;
+    });
+    this.pingPool.forEach((p) => {
+      p.active = false;
+      p.mesh.visible = false;
+    });
+
+    this.syncProgressToWorld(params.progress);
+    this.requestPointerLock();
+  }
+
+  public stopSession(): void {
+    this.playing = false;
+    this.paused = false;
+    this.activeDiary = null;
+    this.studyLockOpen = false;
+    this.trapdoorLockOpen = false;
+    this.brazierChoiceOpen = false;
+    this.releasePointerLock();
+    this.clearRemoteAvatars();
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) this.releasePointerLock();
+  }
+
+  public setMouseSensitivity(sens: number): void {
+    this.mouseSensitivity = sens;
+  }
+
+  public closeDiary(): void {
+    this.activeDiary = null;
+    this.requestPointerLock();
+  }
+
+  public openJournal(entry: DiaryEntry): void {
+    this.activeDiary = entry;
+    this.releasePointerLock();
+  }
+
+  public closeStudyLock(): void {
+    this.studyLockOpen = false;
+    this.requestPointerLock();
+  }
+
+  public closeTrapdoorLock(): void {
+    this.trapdoorLockOpen = false;
+    this.requestPointerLock();
+  }
+
+  public submitStudyLockCode(code: string): boolean {
+    if (code === '1924') {
+      this.studyLockOpen = false;
+      this.audio.playPickup('key');
+      this.audio.playDoorCreak();
+      this.callbacks.onPickupDelta('study_plaque', { kind: 'solve_study_plaque', playerName: this.localPlayerName });
+      this.requestPointerLock();
+      return true;
+    }
+    this.audio.playWoodSlam(0.25);
+    return false;
+  }
+
+  public submitTrapdoorCode(code: string): boolean {
+    if (code === '1924') {
+      this.trapdoorLockOpen = false;
+      this.audio.playPickup('key');
+      this.audio.playDoorCreak();
+      this.callbacks.onPickupDelta('trapdoor', { kind: 'unlock_trapdoor', playerName: this.localPlayerName });
+      this.requestPointerLock();
+      return true;
+    }
+    this.audio.playWoodSlam(0.25);
+    return false;
+  }
+
+  public closeBrazierChoice(): void {
+    this.brazierChoiceOpen = false;
+    this.requestPointerLock();
+  }
+
+  public submitBrazierChoice(includeFake: boolean): void {
+    this.brazierChoiceOpen = false;
+    if (includeFake) {
+      this.crimsonFlash = 1.0;
+      this.cameraShake = 0.55;
+      this.audio.playJumpscare('kaperosa');
+    } else {
+      this.audio.playPickup('amulet');
+      this.cameraShake = 0.25;
+    }
+    this.callbacks.onWorldAction({
+      kind: 'advance_ritual',
+      useFake: includeFake,
+      playerName: this.localPlayerName,
+    });
+    if (!includeFake) this.requestPointerLock();
+  }
+
+  public requestPointerLock(): void {
+    try {
+      if (document.pointerLockElement !== this.renderer.domElement) {
+        this.renderer.domElement.requestPointerLock?.();
+      }
+    } catch {
+      // drag/arrow fallback active
+    }
+  }
+
+  public releasePointerLock(): void {
+    try {
+      if (document.pointerLockElement) document.exitPointerLock?.();
+    } catch {
+      // ignore
+    }
+  }
+
+  public syncProgressToWorld(progress: WorldProgressState): void {
+    const prev = this.progress;
+    this.progress = progress;
+
+    // Toggle visibility of pre-allocated meshes (ZERO scene.remove / ZERO dispose / ZERO PointLight changes!)
+    this.interactables.forEach((it) => {
+      if (it.id === 'lola_watch' && progress.watchFound) { it.consumed = true; it.mesh.visible = false; }
+      if (it.id === 'bolt_cutters' && progress.boltCuttersFound) { it.consumed = true; it.mesh.visible = false; }
+      if (it.id === 'outpost_key' && progress.outpostKeyFound) { it.consumed = true; it.mesh.visible = false; }
+      if (it.id === 'matchbox' && progress.matchboxFound) { it.consumed = true; it.mesh.visible = false; }
+      if (it.id === 'fuel_can') {
+        it.consumed = progress.fuelCanFound;
+        it.mesh.visible = progress.wellBucketLowered && !progress.fuelCanFound;
+      }
+      if (it.id === 'crank_fuse' && progress.crankFuseFound) { it.consumed = true; it.mesh.visible = false; }
+      if (it.id === 'brass_crest' && progress.brassCrestFound) { it.consumed = true; it.mesh.visible = false; }
+      if (it.id === 'study_plaque' && progress.studyPlaqueSolved) { it.consumed = true; }
+      if (it.kind === 'amulet') {
+        if (it.isFake && progress.hasFakeAmulet) { it.consumed = true; it.mesh.visible = false; }
+        else if (!it.isFake && progress.amuletsCollected.includes(it.id)) { it.consumed = true; it.mesh.visible = false; }
+      }
+      if (it.id === 'ritual_scroll') {
+        it.consumed = progress.scrollCollected;
+        it.mesh.visible = progress.altarUnlocked && !progress.scrollCollected;
+      }
+      if (it.kind === 'incense' && progress.incenseCollected.includes(it.id)) { it.consumed = true; it.mesh.visible = false; }
+      if (it.kind === 'sampaguita' && progress.sampaguitaCollected.includes(it.id)) { it.consumed = true; it.mesh.visible = false; }
+      if (it.id === 'lola_shawl' && progress.shawlFound) { it.consumed = true; it.mesh.visible = false; }
+    });
+
+    // Chapel candles
+    ['c1', 'c2', 'c3'].forEach((cid, i) => {
+      if (this.chapelCandleFlames[i]) {
+        this.chapelCandleFlames[i].visible = progress.chapelCandlesLit.includes(cid);
+      }
+    });
+    if (progress.chapelBellTriggered && (!prev || !prev.chapelBellTriggered)) {
+      this.audio.playChapelBell();
+      this.chapelLight.color.setHex(0x991b1b);
+      this.chapelCandleFlames.forEach((f) => (f.material as THREE.MeshBasicMaterial).color.setHex(0xdc2626));
+      this.chapelKeyNode.mesh.visible = true;
+    }
+
+    // One-shot sound cues & doors
+    if (progress.outpostKeyFound && !this.outpostDoorScareDone) {
+      this.outpostDoorScareDone = true;
+      this.audio.playDoorCreak();
+      this.callbacks.onStorySubtitle(getStoryBeatSubtitle('outpost_scare'));
+    }
+    if (progress.wellBucketLowered && (!prev || !prev.wellBucketLowered)) {
+      this.audio.playWellSobbing();
+    }
+    if (progress.archwayCut && (!prev || !prev.archwayCut)) {
+      this.audio.playChainSnap();
+      this.archwayChainMesh.visible = false;
+    }
+    if (progress.generatorRestored && (!prev || !prev.generatorRestored)) {
+      this.audio.playGeneratorStart();
+      this.upstairsElenaSilhouette.visible = true;
+    }
+    if (progress.houseBlackout && (!prev || !prev.houseBlackout)) {
+      this.audio.playWoodSlam(0.95);
+      this.cameraShake = 0.42;
+      window.setTimeout(() => {
+        if (!this.disposed) this.audio.playManananggalShriek();
+      }, 420);
+    }
+
+    // Colliders updated safely without removing meshes
+    const setCol = (id: string, enabled: boolean) => {
+      const c = this.colliders.find((x) => x.id === id);
+      if (c) c.enabled = enabled;
+    };
+    setCol('sari_shutter', !progress.sariShutterOpen);
+    setCol('arch_gate', !progress.archwayCut);
+    setCol('front_door', !progress.houseDoorUnlocked);
+    setCol('stair_gate', !progress.stairGateUnlocked);
+    setCol('trapdoor', !progress.trapdoorUnlocked);
+    setCol('rear_door', !progress.backDoorUnlocked);
+    setCol('back_gate_door', !progress.courtyardCleared);
+  }
+
+  public reviveLocalPlayer(reviverName: string): void {
+    if (!this.downed) return;
+    this.downed = false;
+    this.sanity = Math.max(60, this.sanity);
+    this.grabsRemaining = Math.max(2, this.grabsRemaining);
+    this.audio.playPickup('sampaguita');
+    this.callbacks.onStorySubtitle({
+      id: `revived-${Date.now()}`,
+      speaker: reviverName,
+      text: `${reviverName} pulled you back onto your feet.`,
+      tagalogText: 'Tumayo ka—hindi pa tayo tapos!',
+      style: 'character',
+      durationMs: 3600,
+    });
+  }
+
+  public updateRemotePlayer(state: RemotePlayerState): void {
+    const presetIdx = state.avatarPreset ?? 0;
+    let av = this.remoteAvatars.get(state.id);
+    if (!av || av.presetIndex !== presetIdx) {
+      if (av) {
+        av.group.visible = false;
+        av.rig.flashlightTarget.parent?.remove(av.rig.flashlightTarget);
+      }
+      const rig = buildRobloxFilipinoAvatar(presetIdx);
+      rig.group.position.set(state.x, 0, state.z);
+      av = {
+        rig,
+        group: rig.group,
+        state,
+        presetIndex: presetIdx,
+        targetPos: new THREE.Vector3(state.x, state.y, state.z),
+      };
+      this.remoteAvatars.set(state.id, av);
+      this.scene.add(av.group);
+      this.scene.add(av.rig.flashlightTarget);
+    }
+    av.state = state;
+    av.targetPos.set(state.x, state.y, state.z);
+  }
+
+  public removeRemotePlayer(playerId: string): void {
+    const av = this.remoteAvatars.get(playerId);
+    if (av) {
+      av.group.visible = false;
+      this.remoteAvatars.delete(playerId);
+    }
+  }
+
+  private clearRemoteAvatars(): void {
+    this.remoteAvatars.forEach((a) => {
+      a.group.visible = false;
+    });
+    this.remoteAvatars.clear();
+  }
+
+  public applyEntitiesSync(states: EntitySyncState[]): void {
+    states.forEach((s) => {
+      const ent = this.entities.find((e) => e.id === s.id);
+      if (ent) ent.applySyncState(s);
+    });
+  }
+
+  public addPingVisual(ping: PingMarker): void {
+    this.audio.playPing();
+    const slot = this.pingPool[this.pingPoolIdx % this.pingPool.length];
+    this.pingPoolIdx += 1;
+    slot.active = true;
+    slot.ping = ping;
+    slot.mesh.position.set(ping.x, ping.y + 0.5, ping.z);
+    slot.mesh.visible = true;
+  }
+
+  // =========================================================================
+  // Input Handlers
+  // =========================================================================
+
+  private isModalOpen(): boolean {
+    return Boolean(this.activeDiary || this.studyLockOpen || this.trapdoorLockOpen || this.brazierChoiceOpen);
+  }
+
+  private handleResize(): void {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  private handlePointerLockChange(): void {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+  }
+
+  private handleMouseDown(e: MouseEvent): void {
+    if (!this.playing || this.paused || this.isModalOpen()) return;
+    if (e.button === 2) {
+      this.isZooming = true;
+      return;
+    }
+    if (!this.pointerLocked && e.button === 0) {
+      this.requestPointerLock();
+      this.isDraggingLook = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
+  }
+
+  private handleMouseMove(e: MouseEvent): void {
+    if (!this.playing || this.paused || this.isModalOpen()) return;
+    if (this.pointerLocked) {
+      this.yaw -= e.movementX * this.mouseSensitivity;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * this.mouseSensitivity, -Math.PI / 2.2, Math.PI / 2.2);
+    } else if (this.isDraggingLook) {
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      this.yaw -= dx * this.mouseSensitivity * 1.4;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * this.mouseSensitivity * 1.4, -Math.PI / 2.2, Math.PI / 2.2);
+    }
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (!this.playing) return;
+    const wasHeld = Boolean(this.keysPressed[e.code]);
+    this.keysPressed[e.code] = true;
+
+    if (e.code === 'Escape') {
+      if (this.activeDiary) this.closeDiary();
+      else if (this.studyLockOpen) this.closeStudyLock();
+      else if (this.trapdoorLockOpen) this.closeTrapdoorLock();
+      else if (this.brazierChoiceOpen) this.closeBrazierChoice();
+      else this.callbacks.onPauseRequested();
+      return;
+    }
+    if (this.paused || this.downed) return;
+
+    if (this.activeDiary) {
+      if (e.code === 'KeyE' || e.code === 'Tab' || e.code === 'Space') {
+        e.preventDefault();
+        this.closeDiary();
+      }
+      return;
+    }
+    if (this.studyLockOpen || this.trapdoorLockOpen || this.brazierChoiceOpen) return;
+
+    // Aparador Spacebar heartbeat minigame check
+    if (this.isHiding && this.heartbeatGameActive && e.code === 'Space' && !wasHeld) {
+      e.preventDefault();
+      if (this.heartbeatCursor >= 0.36 && this.heartbeatCursor <= 0.64) {
+        this.heartbeatFeedback = 'ok';
+        this.heartbeatFeedbackTimer = 0.45;
+        this.audio.playHeartbeat(0.35);
+      } else {
+        this.heartbeatFeedback = 'miss';
+        this.heartbeatFeedbackTimer = 0.55;
+        this.sanity = Math.max(0, this.sanity - 12);
+        this.audio.playWoodSlam(0.45);
+      }
+      return;
+    }
+
+    if (wasHeld) return;
+    if (e.code === 'KeyF') {
+      this.flashlightOn = !this.flashlightOn;
+      this.audio.playFlashlightClick(this.flashlightOn);
+      this.flashlightNoisePulse = 0.85;
+    } else if (e.code === 'KeyC') {
+      if (!this.isHiding) this.isCrouching = !this.isCrouching;
+    } else if (e.code === 'KeyE') {
+      this.triggerInteractPress();
+    } else if (e.code === 'KeyQ') {
+      this.dropProximityPing();
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.keysPressed[e.code] = false;
+    if (e.code === 'KeyE') {
+      this.holdProgress = 0;
+      this.holdLabel = null;
+      this.holdTargetId = null;
+    }
+  }
+
+  private dropProximityPing(): void {
+    _camDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const nearest = this.findNearestInteractable();
+    this.callbacks.onPingCreated(
+      this.playerPos.x + _camDir.x * 4.5,
+      this.playerPos.y - 0.6,
+      this.playerPos.z + _camDir.z * 4.5,
+      nearest ? nearest.label : 'Check here'
+    );
+  }
+
+  private findNearestInteractable(): InteractableNode | null {
+    if (this.isHiding && this.currentAparador) return this.currentAparador;
+    let best: InteractableNode | null = null;
+    let bestDist = Infinity;
+    for (const node of this.interactables) {
+      if (node.consumed || !node.mesh.visible) continue;
+      if (Math.abs(node.position.y - this.playerPos.y) > 2.6) continue;
+      const d = Math.hypot(node.position.x - this.playerPos.x, node.position.z - this.playerPos.z);
+      if (d <= node.radius && d < bestDist) {
+        best = node;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  private triggerInteractPress(): void {
+    if (this.isHiding && this.currentAparador) {
+      this.isHiding = false;
+      this.heartbeatGameActive = false;
+      if (this.currentAparador.exitPos) this.playerPos.copy(this.currentAparador.exitPos);
+      this.currentAparador = null;
+      this.audio.playDoorCreak();
+      return;
+    }
+
+    const node = this.findNearestInteractable();
+    if (!node || !this.progress) return;
+
+    // Instant optimistic hide + compact PICKUP delta emission for zero stutter!
+    switch (node.kind) {
+      case 'aparador':
+        this.isHiding = true;
+        this.isCrouching = false;
+        this.currentAparador = node;
+        if (node.hidePos) this.playerPos.copy(node.hidePos);
+        if (node.hideYaw !== undefined) this.yaw = node.hideYaw;
+        this.flashlightOn = false;
+        this.audio.playDoorCreak();
+        break;
+      case 'watch':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('key');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_watch', playerName: this.localPlayerName });
+        break;
+      case 'bolt_cutters':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('key');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_bolt_cutters', playerName: this.localPlayerName });
+        break;
+      case 'archway_gate':
+        if (this.progress.boltCuttersFound) {
+          this.callbacks.onPickupDelta(node.id, { kind: 'cut_archway', playerName: this.localPlayerName });
+        }
+        break;
+      case 'outpost_key':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('key');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_outpost_key', playerName: this.localPlayerName });
+        break;
+      case 'matchbox':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('key');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_matchbox', playerName: this.localPlayerName });
+        break;
+      case 'chapel_candle':
+        if (this.progress.matchboxFound && !this.progress.chapelCandlesLit.includes(node.id)) {
+          this.audio.playPickup('amulet');
+          this.callbacks.onPickupDelta(node.id, { kind: 'light_chapel_candle', candleId: node.id, playerName: this.localPlayerName });
+        }
+        break;
+      case 'fuel_can':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('key');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_fuel_can', playerName: this.localPlayerName });
+        break;
+      case 'crank_fuse':
+        if (this.progress.chapelKeyFound) {
+          node.consumed = true; node.mesh.visible = false;
+          this.audio.playPickup('key');
+          this.callbacks.onPickupDelta(node.id, { kind: 'collect_crank_fuse', playerName: this.localPlayerName });
+        }
+        break;
+      case 'brass_crest':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('key');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_brass_crest', playerName: this.localPlayerName });
+        break;
+      case 'stair_gate':
+        if (this.progress.brassCrestFound) {
+          this.audio.playDoorCreak();
+          this.callbacks.onPickupDelta(node.id, { kind: 'unlock_stair_gate', playerName: this.localPlayerName });
+        }
+        break;
+      case 'study_plaque':
+        if (!this.progress.studyPlaqueSolved) {
+          this.studyLockOpen = true;
+          this.releasePointerLock();
+        }
+        break;
+      case 'trapdoor':
+        if (!this.progress.trapdoorUnlocked) {
+          this.trapdoorLockOpen = true;
+          this.releasePointerLock();
+        }
+        break;
+      case 'amulet':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('amulet');
+        this.audio.playEntityWhisper('kaperosa', 0.72);
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_amulet', amuletId: node.id, isFake: Boolean(node.isFake), playerName: this.localPlayerName });
+        break;
+      case 'diary':
+        if (node.diaryEntry) {
+          this.audio.playPickup('paper');
+          this.activeDiary = node.diaryEntry;
+          this.releasePointerLock();
+          this.callbacks.onPickupDelta(node.id, { kind: 'read_diary', id: node.diaryEntry.id });
+        }
+        break;
+      case 'altar':
+        if (!this.progress.altarUnlocked && this.progress.trapdoorUnlocked && this.progress.amuletsCollected.length >= 3) {
+          this.audio.playPickup('sampaguita');
+          this.callbacks.onPickupDelta(node.id, { kind: 'unlock_altar', playerName: this.localPlayerName });
+        }
+        break;
+      case 'ritual_scroll':
+        if (this.progress.altarUnlocked && !this.progress.scrollCollected) {
+          node.consumed = true; node.mesh.visible = false;
+          this.audio.playPickup('paper');
+          const scrollEntry = STORY_NOTES.find((n) => n.id === 'note_ritual_scroll');
+          if (scrollEntry) {
+            this.activeDiary = scrollEntry;
+            this.releasePointerLock();
+          }
+          this.callbacks.onPickupDelta(node.id, { kind: 'collect_scroll', playerName: this.localPlayerName });
+        }
+        break;
+      case 'back_gate_switch':
+        if (!this.progress.backGateSwitches.includes(node.id)) {
+          this.audio.playDoorCreak();
+          this.callbacks.onPickupDelta(node.id, { kind: 'flip_back_gate_switch', switchId: node.id, playerName: this.localPlayerName });
+        }
+        break;
+      case 'incense':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('amulet');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_incense', incenseId: node.id, playerName: this.localPlayerName });
+        break;
+      case 'sampaguita':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('sampaguita');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_sampaguita', id: node.id, playerName: this.localPlayerName });
+        break;
+      case 'shawl':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('paper');
+        this.callbacks.onPickupDelta(node.id, { kind: 'find_shawl', playerName: this.localPlayerName });
+        break;
+      case 'balete_altar':
+        if (this.progress.act >= 3 && this.progress.ritualStepsDone < 3 && this.progress.incenseCollected.length >= 3) {
+          if (this.progress.hasFakeAmulet && !this.progress.discardedFakeAmulet) {
+            this.brazierChoiceOpen = true;
+            this.releasePointerLock();
+          }
+        }
+        break;
+      case 'elena_grave':
+        if (this.progress.act === 3 && this.progress.sampaguitaCollected.length >= 3) {
+          this.audio.playPickup('sampaguita');
+          this.callbacks.onWorldAction({ kind: 'offer_sampaguita_grave', playerName: this.localPlayerName });
+        }
+        break;
+      case 'dawn_gate':
+        if (this.progress.ritualStepsDone >= 3 && !this.progress.ritualPoisoned) {
+          this.callbacks.onWorldAction({ kind: 'escape_dawn', playerName: this.localPlayerName });
+        }
+        break;
+      case 'sacrifice_lever':
+        if (this.progress.act === 3) {
+          this.audio.playDoorCreak();
+          this.callbacks.onWorldAction({ kind: 'pull_sacrifice_lever', playerName: this.localPlayerName });
+        }
+        break;
+      case 'backroad_gate':
+        if (this.progress.watchFound || this.progress.generatorRestored) {
+          this.callbacks.onWorldAction({ kind: 'escape_backroad', playerName: this.localPlayerName });
+        }
+        break;
+    }
+  }
+
+  private findDownedTeammateNearby(): RemoteAvatar | null {
+    if (this.downed || this.isHiding) return null;
+    let best: RemoteAvatar | null = null;
+    let bestD = 2.6;
+    this.remoteAvatars.forEach((av) => {
+      if (av.state.alive) return;
+      const d = Math.hypot(av.group.position.x - this.playerPos.x, av.group.position.z - this.playerPos.z);
+      if (d < bestD && Math.abs(av.group.position.y - (this.playerPos.y - 1.65)) < 2.2) {
+        best = av;
+        bestD = d;
+      }
+    });
+    return best;
+  }
+
+  private updateHoldInteractions(dt: number, nearest: InteractableNode | null): void {
+    if (!this.keysPressed['KeyE'] || !this.progress || this.isModalOpen() || this.isHiding) {
+      this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+      return;
+    }
+
+    // Hold E for 3s to revive a downed co-op teammate!
+    const downedMate = this.findDownedTeammateNearby();
+    if (downedMate) {
+      if (this.holdTargetId !== `revive-${downedMate.state.id}`) {
+        this.holdTargetId = `revive-${downedMate.state.id}`;
+        this.holdProgress = 0;
+      }
+      this.holdLabel = `Reviving ${downedMate.state.name}...`;
+      this.holdProgress = Math.min(1, this.holdProgress + dt / 3.0);
+      if (this.holdProgress >= 1) {
+        this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+        this.audio.playPickup('sampaguita');
+        this.callbacks.onReviveTeammate(downedMate.state.id);
+      }
+      return;
+    }
+
+    if (!nearest) {
+      this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+      return;
+    }
+
+    const advanceHold = (id: string, label: string, duration: number, onTick?: () => void, onDone?: () => void) => {
+      if (this.holdTargetId !== id) {
+        this.holdTargetId = id;
+        this.holdProgress = 0;
+        this.crankTickAcc = 0;
+      }
+      this.holdLabel = label;
+      this.holdProgress = Math.min(1, this.holdProgress + dt / duration);
+      if (onTick) onTick();
+      if (this.holdProgress >= 1) {
+        this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+        onDone?.();
+      }
+    };
+
+    if (nearest.kind === 'sari_shutter' && !this.progress.sariShutterOpen) {
+      advanceHold('sari', 'Prying open rusted shutter...', 1.8, undefined, () => {
+        this.audio.playDoorCreak();
+        this.callbacks.onPickupDelta('sari_shutter', { kind: 'open_sari_shutter', playerName: this.localPlayerName });
+      });
+    } else if (nearest.kind === 'well_winch' && this.progress.outpostKeyFound && !this.progress.wellBucketLowered) {
+      advanceHold('well', 'Lowering bucket into Dry Well...', 1.9, undefined, () => {
+        this.callbacks.onPickupDelta('well_winch', { kind: 'lower_well_bucket', playerName: this.localPlayerName });
+      });
+    } else if (nearest.kind === 'generator' && !this.progress.generatorRestored && this.progress.fuelCanFound && this.progress.crankFuseFound) {
+      advanceHold(
+        'gen',
+        'Pull-starting diesel generator...',
+        2.4,
+        () => {
+          this.crankTickAcc += dt;
+          if (this.crankTickAcc >= 0.34) {
+            this.crankTickAcc = 0;
+            this.audio.playGeneratorCrankTick(this.holdProgress);
+          }
+        },
+        () => {
+          this.callbacks.onPickupDelta('generator', { kind: 'restore_generator', playerName: this.localPlayerName });
+        }
+      );
+    } else if (
+      nearest.kind === 'balete_altar' &&
+      this.progress.act === 3 &&
+      this.progress.ritualStepsDone < 3 &&
+      this.progress.incenseCollected.length >= 3 &&
+      (!this.progress.hasFakeAmulet || this.progress.discardedFakeAmulet)
+    ) {
+      advanceHold('brazier', `Reciting Oracion (${this.progress.ritualStepsDone + 1}/3)...`, 1.6, undefined, () => {
+        this.audio.playPickup('amulet');
+        this.cameraShake = 0.25;
+        this.callbacks.onWorldAction({ kind: 'advance_ritual', useFake: false, playerName: this.localPlayerName });
+      });
+    } else {
+      this.holdProgress = 0; this.holdLabel = null; this.holdTargetId = null;
+    }
+  }
+
+  // =========================================================================
+  // Main Loop & Multi-Floor Elevation Physics
+  // =========================================================================
+
+  private computeFloorHeight(x: number, z: number): { y: number; floor: FloorLevel } {
+    const insideHouse = Math.abs(x) < 13 && z > -14 && z < 14;
+    if (!insideHouse) return { y: 0, floor: 'exterior' };
+
+    // On Grand Staircase ramp (X: 1.7..4.5, Z: 1.5..-6.5)
+    if (x > 1.7 && x < 4.5 && z <= 1.5 && z >= -6.5) {
+      const t = THREE.MathUtils.clamp((1.5 - z) / 8.0, 0, 1);
+      return { y: t * 4.2, floor: t > 0.55 ? 'upper' : 'ground' };
+    }
+
+    // Stay on upper floor if already elevated inside house
+    if (this.playerPos.y > 3.2) return { y: 4.2, floor: 'upper' };
+    return { y: 0, floor: 'ground' };
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) this.frameId = window.setTimeout(poll, 5);
+      else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - this.lastTime) / 1000);
+    this.lastTime = now;
+    this.elapsed += dt;
+
+    this.updateAtmosphere(dt);
+    if (!this.playing) this.updateTitleBackdropCamera();
+    else if (!this.paused) this.updateGameplay(dt, now);
+
+    this.renderer.render(this.scene, this.camera);
+    if (this.isSoftwareGl) this.afterDraw(this.tick);
+    else this.frameId = requestAnimationFrame(this.tick);
+  };
+
+  private updateTitleBackdropCamera(): void {
+    const angle = Math.sin(this.elapsed * 0.14) * 0.4;
+    this.camera.position.set(Math.sin(angle) * 20, 4.8 + Math.sin(this.elapsed * 0.35) * 0.3, 30.5 + Math.cos(angle) * 4.0);
+    this.camera.lookAt(0, 4.4, 6);
+    this.flashlight.intensity = 0;
+    this.flashlightCone.visible = false;
+  }
+
+  private updateAtmosphere(dt: number): void {
+    const rainAttr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = rainAttr.array as Float32Array;
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i + 1] -= 19 * dt;
+      if (arr[i + 1] < 0) arr[i + 1] = 20;
+    }
+    rainAttr.needsUpdate = true;
+
+    const sporeAttr = this.sporePoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const sArr = sporeAttr.array as Float32Array;
+    for (let i = 0; i < sArr.length; i += 3) {
+      sArr[i + 1] += Math.sin(this.elapsed * 1.4 + i) * 0.25 * dt;
+    }
+    sporeAttr.needsUpdate = true;
+
+    const mAttr = this.mothPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const mArr = mAttr.array as Float32Array;
+    for (let i = 0; i < mArr.length / 3; i++) {
+      const a = this.elapsed * (1.8 + (i % 4) * 0.35) + i * 0.9;
+      const r = 0.22 + (i % 3) * 0.14;
+      mArr[i * 3] = -8.8 + Math.cos(a) * r;
+      mArr[i * 3 + 1] = 1.32 + Math.sin(a * 1.7 + i) * 0.14;
+      mArr[i * 3 + 2] = 7.2 + Math.sin(a) * r;
+    }
+    mAttr.needsUpdate = true;
+
+    // Smooth sliding doors, shutters & gates
+    const shutterY = this.progress?.sariShutterOpen ? 3.2 : 1.35;
+    this.sariShutterMesh.position.y = THREE.MathUtils.damp(this.sariShutterMesh.position.y, shutterY, 5, dt);
+    this.outpostDoorPivot.rotation.y = THREE.MathUtils.damp(this.outpostDoorPivot.rotation.y, this.outpostDoorScareDone ? -1.4 : 0, 2.2, dt);
+    this.wellBucketMesh.position.y = THREE.MathUtils.damp(this.wellBucketMesh.position.y, this.progress?.wellBucketLowered ? 0.65 : 1.65, 3.5, dt);
+    this.stairGateMesh.position.y = THREE.MathUtils.damp(this.stairGateMesh.position.y, this.progress?.stairGateUnlocked ? 3.6 : 1.1, 4.5, dt);
+    this.trapdoorMesh.position.y = THREE.MathUtils.damp(this.trapdoorMesh.position.y, this.progress?.trapdoorUnlocked ? 3.6 : 1.1, 4.5, dt);
+
+    const fOpen = this.progress?.houseDoorUnlocked ? 1 : 0;
+    this.frontDoorLeft.rotation.y = THREE.MathUtils.damp(this.frontDoorLeft.rotation.y, -fOpen * 1.85, 4.5, dt);
+    this.frontDoorRight.rotation.y = THREE.MathUtils.damp(this.frontDoorRight.rotation.y, fOpen * 1.85, 4.5, dt);
+    const rOpen = this.progress?.backDoorUnlocked ? 1 : 0;
+    this.rearDoorLeft.rotation.y = THREE.MathUtils.damp(this.rearDoorLeft.rotation.y, rOpen * 1.85, 4.5, dt);
+    this.rearDoorRight.rotation.y = THREE.MathUtils.damp(this.rearDoorRight.rotation.y, -rOpen * 1.85, 4.5, dt);
+    const bgOpen = this.progress?.courtyardCleared ? 1 : 0;
+    this.backGateLeft.rotation.y = THREE.MathUtils.damp(this.backGateLeft.rotation.y, -bgOpen * 1.85, 4.5, dt);
+    this.backGateRight.rotation.y = THREE.MathUtils.damp(this.backGateRight.rotation.y, bgOpen * 1.85, 4.5, dt);
+
+    if (this.rockingChairAmp > 0.002) {
+      this.rockingChairAmp = THREE.MathUtils.damp(this.rockingChairAmp, 0, 0.75, dt);
+      this.rockingChairGroup.rotation.x = Math.sin(this.elapsed * 3.4) * this.rockingChairAmp;
+    }
+
+    // Gentle wind sway on hanging ribbons, laundry & instanced bamboo/cogon grass
+    this.hangingRibbons.forEach((r, idx) => {
+      r.rotation.z = Math.sin(this.elapsed * 2.1 + idx * 0.9) * 0.14;
+    });
+    this.laundryLines.forEach((c, idx) => {
+      c.rotation.x = Math.sin(this.elapsed * 1.65 + idx * 1.1) * 0.12;
+    });
+    if (this.bambooInstMesh) {
+      this.bambooInstMesh.rotation.z = Math.sin(this.elapsed * 0.55) * 0.008;
+    }
+    if (this.grassInstMesh) {
+      this.grassInstMesh.rotation.z = Math.sin(this.elapsed * 1.15) * 0.015;
+    }
+
+    // Dawn blend & permanent lights intensity modulation (NO light add/remove!)
+    const targetDawn = this.progress?.dawnBreaking ? 1 : 0;
+    this.dawnBlend = THREE.MathUtils.damp(this.dawnBlend, targetDawn, 0.65, dt);
+    if (this.scene.fog instanceof THREE.FogExp2 && this.scene.background instanceof THREE.Color) {
+      this.scene.fog.color.lerpColors(_nightFogColor, _dawnFogColor, this.dawnBlend);
+      this.scene.background.copy(this.scene.fog.color);
+      this.scene.fog.density = THREE.MathUtils.lerp(0.036, 0.02, this.dawnBlend);
+    }
+    this.hemiLight.color.lerpColors(_nightHemiSky, _dawnHemiSky, this.dawnBlend);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.48, 0.85, this.dawnBlend);
+    this.moonLight.color.lerpColors(_nightMoon, _dawnSun, this.dawnBlend);
+    this.moonLight.intensity = THREE.MathUtils.lerp(0.62, 1.1, this.dawnBlend);
+
+    const blackout = Boolean(this.progress?.houseBlackout);
+    const hasPower = Boolean(this.progress?.generatorRestored);
+    this.waitingShedLight.intensity = 4.6 + Math.sin(this.elapsed * 9) * 0.45;
+    this.plazaLight.intensity = hasPower ? 4.8 + Math.sin(this.elapsed * 7) * 0.35 : 1.1 + (Math.sin(this.elapsed * 19) > 0.94 ? 1.5 : 0);
+    this.outpostLight.intensity = 2.6 + Math.sin(this.elapsed * 11) * 0.25;
+    this.chapelLight.intensity = 2.5 + Math.sin(this.elapsed * 8) * 0.3;
+    this.capizLight.intensity = blackout ? 0 : 3.6 + Math.sin(this.elapsed * 5) * 0.35;
+    this.salaLight.intensity = blackout ? 0 : 2.6 + Math.sin(this.elapsed * 9.5) * 0.25;
+    this.upperLight.intensity = blackout ? 0 : 2.3 + Math.sin(this.elapsed * 7.2) * 0.25;
+    this.basementLight.intensity = blackout ? 0 : 2.8 + Math.sin(this.elapsed * 12) * 0.3;
+    this.brazierLight.intensity = 3.8 + Math.sin(this.elapsed * 14) * 0.5;
+    this.dawnLight.intensity = 2.4 + this.dawnBlend * 3.2;
+
+    // Spin pooled ping markers & auto-hide after 12s (zero scene.remove!)
+    const wallNow = Date.now();
+    this.pingPool.forEach((pv) => {
+      if (!pv.active || !pv.ping) return;
+      pv.mesh.rotation.y += dt * 2.4;
+      if (wallNow - pv.ping.createdAt > 12000) {
+        pv.active = false;
+        pv.ping = null;
+        pv.mesh.visible = false;
+      }
+    });
+  }
+
+  private updateGameplay(dt: number, now: number): void {
+    if (this.keysPressed['ArrowLeft']) this.yaw += 2.1 * dt;
+    if (this.keysPressed['ArrowRight']) this.yaw -= 2.1 * dt;
+    if (this.keysPressed['ArrowUp']) this.pitch = Math.min(Math.PI / 2.2, this.pitch + 1.5 * dt);
+    if (this.keysPressed['ArrowDown']) this.pitch = Math.max(-Math.PI / 2.2, this.pitch - 1.5 * dt);
+
+    if (this.jumpscareTimer > 0) {
+      this.jumpscareTimer -= dt;
+      this.cameraShake = Math.max(this.cameraShake, 0.35);
+      if (this.jumpscareTimer <= 0) this.jumpscareEntity = null;
+    }
+
+    const groundInfo = this.computeFloorHeight(this.playerPos.x, this.playerPos.z);
+    this.currentFloor = groundInfo.floor;
+    const indoors = this.currentFloor === 'ground' || this.currentFloor === 'upper';
+
+    let inTallGrass = false;
+    if (this.isCrouching && !indoors) {
+      for (const gz of this.tallGrassZones) {
+        if (Math.hypot(this.playerPos.x - gz.x, this.playerPos.z - gz.z) < gz.r) {
+          inTallGrass = true;
+          break;
+        }
+      }
+    }
+
+    let noiseLevel = this.flashlightNoisePulse;
+    let moving = false;
+    let sprinting = false;
+    let strafeInput = 0;
+
+    if (!this.isHiding && !this.downed && !this.isModalOpen()) {
+      const fInput = (this.keysPressed['KeyW'] ? 1 : 0) - (this.keysPressed['KeyS'] ? 1 : 0);
+      const rInput = (this.keysPressed['KeyD'] ? 1 : 0) - (this.keysPressed['KeyA'] ? 1 : 0);
+      strafeInput = rInput;
+      if (fInput !== 0 || rInput !== 0) {
+        moving = true;
+        sprinting = Boolean((this.keysPressed['ShiftLeft'] || this.keysPressed['ShiftRight']) && !this.isCrouching && this.stamina > 6);
+        const speed = this.isCrouching ? 2.15 : sprinting ? 6.15 : 3.9;
+        noiseLevel = Math.max(noiseLevel, this.isCrouching ? 0.1 : sprinting ? 1.0 : 0.48);
+
+        _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+        _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+        _moveDir.set(0, 0, 0).addScaledVector(_forward, fInput).addScaledVector(_right, rInput).normalize();
+        const nextX = this.playerPos.x + _moveDir.x * speed * dt;
+        const nextZ = this.playerPos.z + _moveDir.z * speed * dt;
+        if (!this.collidesAt(nextX, this.playerPos.z, 0.42)) this.playerPos.x = nextX;
+        if (!this.collidesAt(this.playerPos.x, nextZ, 0.42)) this.playerPos.z = nextZ;
+
+        this.headBobPhase += dt * (sprinting ? 11.5 : this.isCrouching ? 5.2 : 8.0);
+        this.footstepAcc += dt * (sprinting ? 2.8 : this.isCrouching ? 1.2 : 1.9);
+        if (this.footstepAcc >= 1) {
+          this.footstepAcc = 0;
+          this.audio.playFootstep(indoors, sprinting, this.isCrouching);
+        }
+      }
+    }
+
+    if (sprinting) this.stamina = Math.max(0, this.stamina - 22 * dt);
+    else this.stamina = Math.min(100, this.stamina + (moving ? 12 : 20) * dt);
+
+    // Smooth crouch height transition (1.65m standing <-> 0.95m crouched)
+    const eyeOffset = this.isHiding ? 1.48 : this.isCrouching ? 0.95 : 1.65;
+    const targetEyeY = groundInfo.y + eyeOffset;
+    this.playerPos.y = THREE.MathUtils.damp(this.playerPos.y, targetEyeY, 10, dt);
+
+    // Smooth vertical + horizontal sine-wave camera bob (idle gentle breathing -> walk -> sprint)
+    const bobAmpY = this.isHiding ? 0.008 : moving ? (sprinting ? 0.068 : 0.034) : 0.011;
+    const bobAmpX = this.isHiding ? 0 : moving ? (sprinting ? 0.032 : 0.016) : 0;
+    const bobFreq = moving ? this.headBobPhase : this.elapsed * 1.6;
+    const bobY = Math.sin(bobFreq) * bobAmpY;
+    const bobX = Math.cos(bobFreq * 0.5) * bobAmpX;
+
+    // Subtle strafe roll tilt (A/D)
+    const targetRoll = -strafeInput * (sprinting ? 0.032 : 0.018);
+    this.cameraRoll = THREE.MathUtils.damp(this.cameraRoll, targetRoll, 9, dt);
+
+    // Dynamic FOV (72° idle/walk -> 80° sprint -> 52° Right-Click / Z zoom squint; punch during hit)
+    const zoomHeld = this.isZooming || Boolean(this.keysPressed['KeyZ']);
+    const targetFov =
+      this.jumpscareTimer > 0.65
+        ? 64
+        : zoomHeld && !this.isModalOpen()
+          ? 52
+          : sprinting
+            ? 80
+            : 72;
+    this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, zoomHeld ? 11 : 7, dt);
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Subtle 0.12s camera lock toward entity on hit jumpscare
+    if (this.jumpscareTimer > 0.95) {
+      const dx = this.jumpscareFocusPos.x - this.playerPos.x;
+      const dz = this.jumpscareFocusPos.z - this.playerPos.z;
+      const lookYaw = Math.atan2(-dx, -dz);
+      const diff = ((lookYaw - this.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      this.yaw += diff * Math.min(1, dt * 8.5);
+    }
+
+    this.cameraShake = Math.max(0, this.cameraShake - dt * 1.15);
+    _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
+    this.camera.position.set(
+      this.playerPos.x + _right.x * bobX + (Math.random() - 0.5) * this.cameraShake * 0.14,
+      this.playerPos.y + bobY + (Math.random() - 0.5) * this.cameraShake * 0.14,
+      this.playerPos.z + _right.z * bobX
+    );
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.yaw;
+    this.camera.rotation.x = this.pitch;
+    this.camera.rotation.z = this.cameraRoll;
+
+    _camDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+
+    if (this.upstairsElenaSilhouette.visible && indoors) this.upstairsElenaSilhouette.visible = false;
+    if (!this.rockingChairTriggered && this.flashlightOn && this.currentFloor === 'upper') {
+      if (Math.hypot(this.playerPos.x - 9.5, this.playerPos.z - -5.8) < 8.5) {
+        _toProp.set(9.5, 5.1, -5.8).sub(this.camera.position).normalize();
+        if (_camDir.dot(_toProp) > 0.9) {
+          this.rockingChairTriggered = true;
+          this.rockingChairAmp = 0.24;
+          this.audio.playRockingCreak();
+          this.callbacks.onStorySubtitle(getStoryBeatSubtitle('veil_creak'));
+        }
+      }
+    }
+    if (this.progress?.act === 3 && !this.progress.baleteEntered && this.playerPos.z < -58.5) {
+      this.callbacks.onPickupDelta('enter_balete', { kind: 'enter_balete', playerName: this.localPlayerName });
+    }
+    if (this.crimsonFlash > 0) this.crimsonFlash = Math.max(0, this.crimsonFlash - dt * 0.9);
+    if (this.flashlightNoisePulse > 0) this.flashlightNoisePulse = Math.max(0, this.flashlightNoisePulse - dt * 1.4);
+
+    const nearest = this.findNearestInteractable();
+    this.updateHoldInteractions(dt, nearest);
+
+    // STRICT 3-CONDITION GAZE CHECK on Elena (NO instant loss on peripheral/distant sight!):
+    // 1. Distance <= 11m
+    // 2. Center vision cone dot >= 0.90
+    // 3. Unobstructed Line-of-Sight raycast (no walls/doors blocking view)
+    let gazeTerror = 0;
+    const kaperosa = this.entities.find((e) => e.type === 'kaperosa');
+    if (kaperosa && kaperosa.active && !this.isHiding) {
+      const kDist = Math.hypot(kaperosa.group.position.x - this.playerPos.x, kaperosa.group.position.z - this.playerPos.z);
+      if (kDist <= 11.0 && Math.abs(kaperosa.group.position.y - groundInfo.y) < 2.2) {
+        _toEntity.set(kaperosa.group.position.x, kaperosa.group.position.y + 1.55, kaperosa.group.position.z).sub(this.camera.position);
+        const rawDist = _toEntity.length();
+        _toEntity.divideScalar(Math.max(0.01, rawDist));
+        const dot = _camDir.dot(_toEntity);
+        if (dot >= 0.90) {
+          this.losRaycaster.set(this.camera.position, _toEntity);
+          this.losRaycaster.far = rawDist - 0.3;
+          const hits = this.losRaycaster.intersectObjects(this.losOccluders, false);
+          if (hits.length === 0) {
+            gazeTerror = THREE.MathUtils.clamp(((dot - 0.90) / 0.10) * (1 - kDist / 13.5), 0.15, 1.0);
+          }
+        }
+      }
+    }
+
+    const playerVisible = !this.isHiding && !inTallGrass && !this.downed;
+    let closestEntityDist = 999;
+    let silenceCue = false;
+
+    for (const ent of this.entities) {
+      ent.update({
+        dt,
+        elapsed: this.elapsed,
+        playerPos: this.playerPos,
+        playerVisible,
+        playerNoiseLevel: noiseLevel,
+        playerStaringAtKaperosa: gazeTerror,
+        act: this.progress?.act ?? 1,
+        stage: this.progress?.stage ?? 'ch1_bridge',
+        houseBlackout: Boolean(this.progress?.houseBlackout),
+        dawnBreaking: Boolean(this.progress?.dawnBreaking),
+        ritualStepsDone: this.progress?.ritualStepsDone ?? 0,
+        isAuthoritative: this.isAuthoritative,
+        isBlocked: (x, z, y) => this.collidesAtForEntity(x, z, y),
+        onInvestigateStart: (e) => {
+          const d = Math.hypot(e.group.position.x - this.playerPos.x, e.group.position.z - this.playerPos.z);
+          if (d < 22) {
+            this.audio.playEntityWhisper(e.type, Math.max(0.35, 1 - d / 24));
+            this.callbacks.onEntityWhisper(getEntityWhisperSubtitle(e.type, 'investigate'));
+          }
+        },
+        onChaseStart: (e) => {
+          this.audio.playChaseStinger();
+          this.audio.playEntityWhisper(e.type, 0.9);
+          this.callbacks.onEntityWhisper(getEntityWhisperSubtitle(e.type, 'chase'));
+        },
+        onPlayerCaught: (e) => {
+          this.jumpscareFocusPos.copy(e.group.position);
+          this.triggerJumpscare(e.type);
+        },
+        onTikbalangHoofStep: (worldPos) => {
+          const dx = worldPos.x - this.playerPos.x;
+          const dz = worldPos.z - this.playerPos.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 28) {
+            const pan = THREE.MathUtils.clamp((dx * _right.x + dz * _right.z) / Math.max(1.5, d), -1, 1);
+            this.audio.playSpatialHoofbeat(pan, Math.max(0.12, 1 - d / 28) * 0.85);
+          }
+        },
+        onTikbalangSilenceCue: (active) => {
+          if (active) silenceCue = true;
+        },
+      });
+      if (!ent.active) continue;
+      const dist = Math.hypot(ent.group.position.x - this.playerPos.x, ent.group.position.z - this.playerPos.z);
+      if (dist < closestEntityDist) closestEntityDist = dist;
+      if (ent.type === 'manananggal' && dist < 22 && Math.sin(this.elapsed * 3.4) > 0.96) {
+        this.audio.playWingbeat(Math.max(0.22, 1 - dist / 22));
+      }
+    }
+    this.deadSilenceActive = silenceCue;
+
+    // Weighted Random Scares (cooldown protected: 1 every 45–90s)
+    this.updateRandomScares(dt, indoors, sprinting);
+
+    // Aparador Spacebar Heartbeat Minigame activates when hiding while entity is close (< 9.5m)
+    this.heartbeatGameActive = this.isHiding && closestEntityDist < 9.5;
+    if (this.heartbeatGameActive) {
+      this.heartbeatCursor += this.heartbeatDir * dt * 1.15;
+      if (this.heartbeatCursor >= 1) { this.heartbeatCursor = 1; this.heartbeatDir = -1; }
+      if (this.heartbeatCursor <= 0) { this.heartbeatCursor = 0; this.heartbeatDir = 1; }
+    }
+    if (this.heartbeatFeedbackTimer > 0) {
+      this.heartbeatFeedbackTimer -= dt;
+      if (this.heartbeatFeedbackTimer <= 0) this.heartbeatFeedback = null;
+    }
+
+    // Gradual sanity drain ONLY while staring directly at Elena (8–12%/sec) + steady +2%/sec regen when safe
+    const nearTeammate = this.hasTeammateWithin(6.0);
+    const dangerLevel = Math.max(0, Math.min(1, 1 - (closestEntityDist - 2) / 14));
+    if (gazeTerror > 0.14) {
+      const drainRate = 8 + gazeTerror * 4; // strictly 8–12%/sec!
+      this.sanity = Math.max(0, this.sanity - drainRate * dt);
+      this.cameraShake = Math.max(this.cameraShake, gazeTerror * 0.12);
+    } else if ((this.flashlightOn || nearTeammate) && dangerLevel < 0.35) {
+      this.sanity = Math.min(100, this.sanity + (nearTeammate ? 2.6 : 2.0) * dt);
+    }
+    if (this.sanity <= 0 && !this.downed) {
+      this.downed = true;
+      this.callbacks.onSanityCollapsed();
+    }
+
+    // Flashlight with physical rotational sway/lag behind camera look direction
+    _flashQuat.slerp(this.camera.quaternion, Math.min(1, dt * 10.5));
+    _flashDir.set(0, 0, -1).applyQuaternion(_flashQuat).normalize();
+    this.flashlight.position.copy(this.camera.position);
+    this.flashlightTarget.position.copy(this.camera.position).addScaledVector(_flashDir, 8);
+    if (this.flashlightOn && !this.isHiding) {
+      this.flashlight.intensity = 12.2 * (dangerLevel > 0.6 && Math.sin(this.elapsed * 38) > 0.62 ? 0.22 : 1.0);
+      this.flashlightCone.visible = true;
+      this.flashlightCone.position.copy(this.camera.position).addScaledVector(_flashDir, 0.32);
+      this.flashlightCone.quaternion.copy(_flashQuat);
+    } else {
+      this.flashlight.intensity = 0;
+      this.flashlightCone.visible = false;
+    }
+
+    // Remote Roblox-style Filipino teammate avatars
+    this.remoteAvatars.forEach((av) => {
+      const px = av.group.position.x;
+      const pz = av.group.position.z;
+      av.group.position.x = THREE.MathUtils.damp(px, av.targetPos.x, 12, dt);
+      av.group.position.y = THREE.MathUtils.damp(av.group.position.y, Math.max(0, av.targetPos.y - 1.65), 12, dt);
+      av.group.position.z = THREE.MathUtils.damp(pz, av.targetPos.z, 12, dt);
+      const yd = ((av.state.yaw - av.group.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      av.group.rotation.y += yd * Math.min(1, dt * 14);
+      av.group.visible = !av.state.isHiding; // keep downed teammates visible so friends can revive!
+      av.rig.updateAnimation({
+        dt,
+        elapsed: this.elapsed,
+        horizontalSpeed: dt > 0.001 ? Math.hypot(av.group.position.x - px, av.group.position.z - pz) / dt : 0,
+        isCrouching: av.state.isCrouching,
+        flashlightOn: av.state.flashlightOn,
+        alive: av.state.alive,
+        yaw: av.group.rotation.y,
+        pitch: av.state.pitch,
+      });
+    });
+
+    // Waiting Shed AM Radio proximity (ballad audible near shed!)
+    const radioDist = Math.hypot(this.playerPos.x - this.radioPos.x, this.playerPos.z - this.radioPos.z);
+    const radioProximity = Math.max(0, 1 - radioDist / 16);
+
+    this.audio.update({
+      dt,
+      indoors,
+      dangerLevel,
+      gazeTerror,
+      sanity: this.sanity,
+      radioProximity,
+      deadSilence: this.deadSilenceActive,
+    });
+
+    if (
+      this.isAuthoritative &&
+      this.progress &&
+      this.progress.act === 3 &&
+      !this.progress.dawnBreaking &&
+      !this.progress.endingTriggered &&
+      now - this.lastFogTick >= 1000
+    ) {
+      this.lastFogTick = now;
+      this.callbacks.onFogTimerTick(this.progress.fogTimerSeconds - 1);
+    }
+
+    // Throttled transform sync (20Hz instead of every frame!)
+    if (now - this.lastTransformEmit > 50) {
+      this.lastTransformEmit = now;
+      this.callbacks.onLocalPlayerTransform({
+        x: this.playerPos.x,
+        y: this.playerPos.y,
+        z: this.playerPos.z,
+        yaw: this.yaw,
+        pitch: this.pitch,
+        flashlightOn: this.flashlightOn,
+        isCrouching: this.isCrouching,
+        isHiding: this.isHiding,
+        alive: !this.downed,
+      });
+    }
+
+    if (this.isAuthoritative && now - this.lastEntitySync > 90) {
+      this.lastEntitySync = now;
+      this.callbacks.onEntitiesAuthoritativeSync(this.entities.map((e) => e.toSyncState()));
+    }
+
+    // Throttled React UI snapshot (~8Hz / 125ms)
+    if (now - this.lastHudEmit > 125) {
+      this.lastHudEmit = now;
+      const { prompt, subtext } = this.resolvePromptText(nearest);
+      this.callbacks.onHudUpdate({
+        stamina: this.stamina,
+        sanity: this.sanity,
+        flashlightOn: this.flashlightOn,
+        isCrouching: this.isCrouching,
+        isHiding: this.isHiding,
+        inTallGrass,
+        pointerLocked: this.pointerLocked,
+        interactionPrompt: prompt,
+        interactionSubtext: subtext,
+        holdProgress: this.holdProgress,
+        holdLabel: this.holdLabel,
+        dangerLevel,
+        gazeTerror,
+        zoneName: this.getZoneName(),
+        activeDiary: this.activeDiary,
+        studyLockOpen: this.studyLockOpen,
+        trapdoorLockOpen: this.trapdoorLockOpen,
+        brazierChoiceOpen: this.brazierChoiceOpen,
+        heartbeatGameActive: this.heartbeatGameActive,
+        heartbeatCursor: this.heartbeatCursor,
+        heartbeatFeedback: this.heartbeatFeedback,
+        jumpscareEntity: this.jumpscareEntity,
+        crimsonFlash: this.crimsonFlash,
+        downed: this.downed,
+        grabsRemaining: this.grabsRemaining,
+        screenMarkers: this.computeScreenMarkers(),
+      });
+    }
+  }
+
+  private hasTeammateWithin(radius: number): boolean {
+    let found = false;
+    this.remoteAvatars.forEach((av) => {
+      if (!av.state.alive) return;
+      if (Math.hypot(av.group.position.x - this.playerPos.x, av.group.position.z - this.playerPos.z) <= radius) {
+        found = true;
+      }
+    });
+    return found;
+  }
+
+  private updateRandomScares(dt: number, indoors: boolean, sprinting: boolean): void {
+    // Animate active Shadow Dash silhouette darting across far doorway/road
+    if (this.shadowDashTimer > 0) {
+      this.shadowDashTimer -= dt;
+      const t = 1 - Math.max(0, this.shadowDashTimer) / 0.65;
+      this.shadowDashMesh.position.lerpVectors(this.shadowDashStart, this.shadowDashEnd, t);
+      if (this.shadowDashTimer <= 0) this.shadowDashMesh.visible = false;
+    }
+
+    // Fake footsteps behind sprinting player — abruptly stop if player turns around!
+    if (this.fakeFootstepsLeft > 0) {
+      const turnDelta = Math.abs(
+        ((this.yaw - this.fakeFootstepStartYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI
+      );
+      if (turnDelta > 1.15) {
+        this.fakeFootstepsLeft = 0; // abruptly silenced!
+      } else {
+        this.fakeFootstepAcc -= dt;
+        if (this.fakeFootstepAcc <= 0) {
+          this.fakeFootstepAcc = 0.24 + Math.random() * 0.06;
+          this.fakeFootstepsLeft -= 1;
+          this.audio.playFakeFootstep((Math.random() - 0.5) * 0.9);
+        }
+      }
+    }
+
+    if (this.isHiding || this.downed || this.progress?.dawnBreaking) return;
+
+    this.nextScareTimer -= dt;
+    if (this.nextScareTimer > 0) return;
+
+    // Cooldown protected: 1 random scare every 45–90 seconds
+    this.nextScareTimer = 45 + Math.random() * 45;
+    const roll = Math.random();
+    const pan = Math.random() < 0.5 ? -0.78 : 0.78;
+
+    if (sprinting && roll < 0.35) {
+      this.fakeFootstepsLeft = 3;
+      this.fakeFootstepAcc = 0.1;
+      this.fakeFootstepStartYaw = this.yaw;
+    } else if (roll < 0.58) {
+      this.audio.playWindowTap(pan);
+    } else if (roll < 0.8) {
+      this.audio.playEarWhisper(pan);
+      const whispers = [
+        { tl: 'Huwag kang lilingon...', en: 'Don’t look back...' },
+        { tl: 'Nandito ka na...', en: 'You are here now...' },
+        { tl: 'Nasa likod mo siya...', en: 'She is behind you...' },
+      ];
+      const w = whispers[Math.floor(Math.random() * whispers.length)];
+      this.callbacks.onEntityWhisper({
+        id: `rand-whisper-${Date.now()}`,
+        speaker: 'Whisper',
+        tagalogText: w.tl,
+        text: w.en,
+        style: 'whisper',
+        durationMs: 2600,
+      });
+    } else {
+      // Distant Shadow Dash (16–20m ahead, zero unfair scream!)
+      const dist = 16 + Math.random() * 4;
+      _entityLookTarget.copy(this.playerPos).addScaledVector(_camDir, dist);
+      const sideX = _right.x;
+      const sideZ = _right.z;
+      const yFloor = indoors ? (this.currentFloor === 'upper' ? 4.2 : 0) : 0;
+      this.shadowDashStart.set(_entityLookTarget.x - sideX * 3.8, yFloor, _entityLookTarget.z - sideZ * 3.8);
+      this.shadowDashEnd.set(_entityLookTarget.x + sideX * 3.8, yFloor, _entityLookTarget.z + sideZ * 3.8);
+      this.shadowDashMesh.position.copy(this.shadowDashStart);
+      this.shadowDashMesh.visible = true;
+      this.shadowDashTimer = 0.65;
+      this.audio.playShadowDashThump(pan * 0.5);
+    }
+  }
+
+  private resolvePromptText(nearest: InteractableNode | null): { prompt: string | null; subtext: string | null } {
+    if (this.isHiding) {
+      return {
+        prompt: this.heartbeatGameActive ? 'Tap [Space] on Pulse · [E] Exit' : 'Exit Narra Aparador',
+        subtext: this.heartbeatGameActive ? 'Hold your breath while Elena pauses outside!' : 'Concealed from sight',
+      };
+    }
+    const downedMate = this.findDownedTeammateNearby();
+    if (downedMate) {
+      return {
+        prompt: `Hold [E] to Revive ${downedMate.state.name}`,
+        subtext: 'Hold for 3 seconds to pull them back up',
+      };
+    }
+    if (!nearest || !this.progress) return { prompt: null, subtext: null };
+    if (nearest.kind === 'archway_gate' && !this.progress.boltCuttersFound) {
+      return { prompt: 'Chained Archway Gate', subtext: 'Find Bolt Cutters inside Mang Kiko’s Sari-Sari Store' };
+    }
+    if (nearest.kind === 'well_winch' && !this.progress.outpostKeyFound) {
+      return { prompt: 'Locked Winch House', subtext: 'Requires Outpost Key from Barangay Outpost' };
+    }
+    if (nearest.kind === 'crank_fuse' && !this.progress.chapelKeyFound) {
+      return { prompt: 'Locked Tool Shed', subtext: 'Requires Chapel Key (light all 3 Chapel candles)' };
+    }
+    if (nearest.kind === 'generator' && (!this.progress.fuelCanFound || !this.progress.crankFuseFound)) {
+      return { prompt: 'Gate Generator Unpowered', subtext: 'Find Fuel Can (Dry Well) & Crank/Fuse (Tool Shed)' };
+    }
+    if (nearest.kind === 'stair_gate' && !this.progress.brassCrestFound) {
+      return { prompt: 'Grand Staircase Locked', subtext: 'Requires Brass Crest from Servant’s Pantry' };
+    }
+    if (nearest.kind === 'altar' && this.progress.amuletsCollected.length < 3) {
+      return { prompt: `Oracion Altar (${this.progress.amuletsCollected.length}/3 Brass Amulets)`, subtext: 'Gather Sun, Crescent Moon & Crossed Key amulets' };
+    }
+    if (nearest.kind === 'balete_altar' && this.progress.incenseCollected.length < 3) {
+      return { prompt: `Cleansing Brazier (${this.progress.incenseCollected.length}/3 Incense)`, subtext: 'Collect all 3 Blessed Incense Sticks inside the Bamboo Maze' };
+    }
+    if (nearest.kind === 'elena_grave' && this.progress.sampaguitaCollected.length < 3) {
+      return { prompt: `Elena’s Grave (${this.progress.sampaguitaCollected.length}/3 Sampaguita)`, subtext: 'Chapel pew, Kitchen sill, Master Bedroom window' };
+    }
+    return { prompt: nearest.label, subtext: nearest.subtext };
+  }
+
+  private triggerJumpscare(entity: EntityType): void {
+    this.jumpscareEntity = entity;
+    this.jumpscareTimer = 1.1;
+    this.cameraShake = 0.55;
+    this.crimsonFlash = 0.72;
+    // Fair first-hit damage: 37% sanity loss + 8s retreat cooldown (no instant death!)
+    this.sanity = Math.max(0, this.sanity - 37);
+    this.grabsRemaining = Math.max(0, this.grabsRemaining - 1);
+    this.audio.playJumpscare(entity);
+    if (this.sanity <= 0 || this.grabsRemaining <= 0) {
+      this.downed = true;
+      this.callbacks.onLocalDowned();
+    }
+  }
+
+  private collidesAtForEntity(x: number, z: number, y: number): boolean {
+    const floor: FloorLevel =
+      Math.abs(x) < 13 && z > -14 && z < 14
+        ? y > 2.8
+          ? 'upper'
+          : 'ground'
+        : 'exterior';
+    const r = 0.45;
+    for (const c of this.colliders) {
+      if (!c.enabled) continue;
+      if (c.floor !== floor) continue;
+      if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return true;
+    }
+    return false;
+  }
+
+  private collidesAt(x: number, z: number, radius: number): boolean {
+    for (const c of this.colliders) {
+      if (!c.enabled) continue;
+      if (c.floor !== this.currentFloor && !(c.floor === 'exterior' && this.currentFloor === 'exterior')) continue;
+      if (x + radius > c.minX && x - radius < c.maxX && z + radius > c.minZ && z - radius < c.maxZ) return true;
+    }
+    return false;
+  }
+
+  private getZoneName(): string {
+    const z = this.playerPos.z;
+    if (z >= 42.5) return 'Ch. 1 · Bridge & Waiting Shed';
+    if (z >= 14.5) return 'Ch. 2 · Barrio Dead Plaza';
+    if (z > -14) return this.playerPos.y > 2.8 ? 'Ch. 4 · Bahay na Bato (2nd Floor)' : 'Ch. 3 · Bahay na Bato (Ground Floor)';
+    if (z > -32) return 'Ch. 6 · Rear Courtyard';
+    if (z > -59) return 'Ch. 7 · Red-Ribbon Bamboo Maze';
+    return 'Ch. 8 · Giant Balete Clearing';
+  }
+
+  private computeScreenMarkers(): ScreenMarker[] {
+    const markers: ScreenMarker[] = [];
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const projectWorld = (wx: number, wy: number, wz: number) => {
+      _projVec.set(wx, wy, wz).project(this.camera);
+      const visible = _projVec.z < 1 && _projVec.x > -1.05 && _projVec.x < 1.05 && _projVec.y > -1.05 && _projVec.y < 1.05;
+      return { x: ((_projVec.x + 1) / 2) * w, y: (-(_projVec.y - 1) / 2) * h, visible };
+    };
+
+    this.remoteAvatars.forEach((av) => {
+      if (av.state.isHiding) return;
+      const dist = Math.hypot(av.group.position.x - this.playerPos.x, av.group.position.z - this.playerPos.z);
+      const p = projectWorld(av.group.position.x, av.group.position.y + (av.state.alive ? 2.02 : 1.25), av.group.position.z);
+      if (p.visible) {
+        markers.push({
+          id: av.state.id,
+          label: av.state.alive ? av.state.name : `${av.state.name} (Downed)`,
+          sublabel: av.state.alive ? `${Math.round(dist)}m` : 'Hold E to Revive',
+          x: p.x,
+          y: p.y,
+          distance: dist,
+          kind: 'teammate',
+          color: av.state.alive ? av.state.color : '#f87171',
+        });
+      }
+    });
+
+    this.pingPool.forEach((pv) => {
+      if (!pv.active || !pv.ping) return;
+      const dist = Math.hypot(pv.ping.x - this.playerPos.x, pv.ping.z - this.playerPos.z);
+      const p = projectWorld(pv.ping.x, pv.ping.y + 0.9, pv.ping.z);
+      if (p.visible) markers.push({ id: pv.ping.id, label: pv.ping.label, sublabel: `${pv.ping.playerName} · ${Math.round(dist)}m`, x: p.x, y: p.y, distance: dist, kind: 'ping' });
+    });
+    return markers;
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('mousemove', this.onMouseMoveBound);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    this.renderer.domElement.removeEventListener('mousedown', this.onMouseDownBound);
+    this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenuBound);
+    window.removeEventListener('mouseup', this.onMouseUpBound);
+    this.releasePointerLock();
+    disposeTextures(this.textures);
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) this.container.removeChild(this.renderer.domElement);
+  }
+}

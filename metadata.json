@@ -1,0 +1,6 @@
+{
+  "name": "BALETE",
+  "description": "A 3D first-person Philippine folklore co-op psychological horror game with PeerJS multiplayer, procedural Web Audio scares, and six distinct endings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

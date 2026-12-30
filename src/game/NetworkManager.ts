@@ -1,0 +1,711 @@
+import Peer, { type DataConnection } from 'peerjs';
+import type {
+  EndingId,
+  EntitySyncState,
+  NetMessage,
+  PingMarker,
+  PlayerLobbyInfo,
+  RemotePlayerState,
+  StorySubtitleEvent,
+  WorldActionPayload,
+  WorldProgressState,
+} from './types';
+import { applyWorldAction, createInitialProgress } from './StoryState';
+import { getPrologueIntroSubtitle } from './DialogueData';
+
+const ROOM_PREFIX = 'balete-ph-1984-';
+const PLAYER_COLORS = [
+  '#e7e2d5',
+  '#f59e0b',
+  '#38bdf8',
+  '#f87171',
+  '#34d399',
+  '#c084fc',
+  '#fb923c',
+  '#facc15',
+];
+
+export function generateRoomCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let out = '';
+  for (let i = 0; i < 4; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+export interface NetworkCallbacks {
+  onLobbyChanged: (players: PlayerLobbyInfo[], maxPlayers: number, roomCode: string) => void;
+  onStatusChange: (status: string, error?: string) => void;
+  onGameStart: (progress: WorldProgressState) => void;
+  onWorldSync: (progress: WorldProgressState) => void;
+  onRemotePlayerUpdate: (state: RemotePlayerState) => void;
+  onRemotePlayerRemoved: (playerId: string) => void;
+  onEntitiesSync: (entities: EntitySyncState[]) => void;
+  onPingReceived: (ping: PingMarker) => void;
+  onDialogueEvent: (event: StorySubtitleEvent) => void;
+  onLocalRevived: (reviverName: string) => void;
+  onEndingTriggered: (endingId: EndingId, sacrificeName?: string) => void;
+}
+
+/**
+ * Serverless WebRTC co-op manager powered by PeerJS (1–8 players) with Solo Mode support.
+ * Host is authoritative over lobby roster, shared story progress, and entity AI transforms.
+ */
+export class NetworkManager {
+  private peer: Peer | null = null;
+  private hostConn: DataConnection | null = null;
+  private clientConns: Map<string, DataConnection> = new Map();
+
+  public mode: 'solo' | 'host' | 'client' = 'solo';
+  public localPlayerId = 'solo-local';
+  public localPlayerName = 'Survivor';
+  public localAvatarPreset = 0;
+  public roomCode = '';
+  public maxPlayers = 4;
+  public players: PlayerLobbyInfo[] = [];
+  public progress: WorldProgressState = createInitialProgress(1);
+  public gameStarted = false;
+
+  private callbacks: NetworkCallbacks;
+  private lastStateSentAt = 0;
+
+  constructor(callbacks: NetworkCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  public startSolo(playerName: string): void {
+    this.disconnect();
+    this.mode = 'solo';
+    this.localPlayerId = 'solo-local';
+    this.localPlayerName = playerName.trim() || 'Survivor';
+    this.roomCode = 'SOLO';
+    this.maxPlayers = 1;
+    this.players = [
+      {
+        id: this.localPlayerId,
+        name: this.localPlayerName,
+        isHost: true,
+        ready: true,
+        color: PLAYER_COLORS[0],
+        avatarPreset: this.localAvatarPreset,
+      },
+    ];
+    this.progress = createInitialProgress(1);
+    this.gameStarted = true;
+    this.callbacks.onLobbyChanged(this.players, 1, 'SOLO');
+    this.callbacks.onGameStart(this.progress);
+    this.callbacks.onDialogueEvent(getPrologueIntroSubtitle());
+  }
+
+  public hostLobby(playerName: string, maxPlayers: number): Promise<string> {
+    this.disconnect();
+    this.mode = 'host';
+    this.localPlayerName = playerName.trim() || 'Host';
+    this.maxPlayers = Math.max(1, Math.min(8, maxPlayers));
+    this.roomCode = generateRoomCode();
+    this.gameStarted = false;
+    this.callbacks.onStatusChange('Creating WebRTC lobby...');
+
+    return new Promise((resolve, reject) => {
+      const peerId = `${ROOM_PREFIX}${this.roomCode}`;
+      const peer = new Peer(peerId, { debug: 0 });
+      this.peer = peer;
+
+      const timeout = window.setTimeout(() => {
+        if (!peer.open) {
+          this.callbacks.onStatusChange('', 'Could not reach PeerJS signaling server. Try Solo Mode or retry.');
+          reject(new Error('PeerJS timeout'));
+        }
+      }, 10000);
+
+      peer.on('open', (id) => {
+        window.clearTimeout(timeout);
+        this.localPlayerId = id;
+        this.players = [
+          {
+            id,
+            name: this.localPlayerName,
+            isHost: true,
+            ready: true,
+            color: PLAYER_COLORS[0],
+            avatarPreset: this.localAvatarPreset,
+          },
+        ];
+        this.callbacks.onStatusChange('Lobby active');
+        this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+        resolve(this.roomCode);
+      });
+
+      peer.on('connection', (conn) => {
+        this.handleIncomingClient(conn);
+      });
+
+      peer.on('error', (err) => {
+        window.clearTimeout(timeout);
+        const msg =
+          err.type === 'unavailable-id'
+            ? 'Room code collision — please try hosting again.'
+            : `Connection error: ${err.message || err.type}`;
+        this.callbacks.onStatusChange('', msg);
+        reject(err);
+      });
+    });
+  }
+
+  public joinLobby(playerName: string, rawCode: string): Promise<void> {
+    this.disconnect();
+    this.mode = 'client';
+    this.localPlayerName = playerName.trim() || 'Survivor';
+    this.roomCode = rawCode.trim().toUpperCase().slice(0, 4);
+    this.gameStarted = false;
+    this.callbacks.onStatusChange(`Connecting to room ${this.roomCode}...`);
+
+    return new Promise((resolve, reject) => {
+      const peer = new Peer({ debug: 0 });
+      this.peer = peer;
+      let settled = false;
+
+      const timeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.callbacks.onStatusChange('', `Room ${this.roomCode} not found or host offline.`);
+          this.disconnect();
+          reject(new Error('Join timeout'));
+        }
+      }, 11000);
+
+      peer.on('open', (id) => {
+        this.localPlayerId = id;
+        const conn = peer.connect(`${ROOM_PREFIX}${this.roomCode}`, { reliable: true });
+        this.hostConn = conn;
+
+        conn.on('open', () => {
+          const req: NetMessage = {
+            type: 'join_request',
+            name: this.localPlayerName,
+            avatarPreset: this.localAvatarPreset,
+          };
+          conn.send(req);
+        });
+
+        conn.on('data', (raw) => {
+          const msg = raw as NetMessage;
+          if (msg.type === 'join_accepted') {
+            if (!settled) {
+              settled = true;
+              window.clearTimeout(timeout);
+              this.players = msg.players;
+              this.maxPlayers = msg.maxPlayers;
+              this.roomCode = msg.roomCode;
+              this.callbacks.onStatusChange('Connected to lobby');
+              this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+              resolve();
+            }
+          } else if (msg.type === 'join_rejected') {
+            if (!settled) {
+              settled = true;
+              window.clearTimeout(timeout);
+              this.callbacks.onStatusChange('', msg.reason);
+              this.disconnect();
+              reject(new Error(msg.reason));
+            }
+          } else {
+            this.handleMessageFromHost(msg);
+          }
+        });
+
+        conn.on('close', () => {
+          this.callbacks.onStatusChange('', 'Disconnected from host.');
+        });
+
+        conn.on('error', () => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timeout);
+            this.callbacks.onStatusChange('', `Unable to connect to room ${this.roomCode}.`);
+            reject(new Error('Connection error'));
+          }
+        });
+      });
+
+      peer.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timeout);
+          this.callbacks.onStatusChange('', `Could not reach room ${this.roomCode} (${err.type}).`);
+          reject(err);
+        }
+      });
+    });
+  }
+
+  private handleIncomingClient(conn: DataConnection): void {
+    conn.on('data', (raw) => {
+      const msg = raw as NetMessage;
+      if (msg.type === 'join_request') {
+        if (this.gameStarted) {
+          conn.send({ type: 'join_rejected', reason: 'Session already in progress.' } as NetMessage);
+          setTimeout(() => conn.close(), 150);
+          return;
+        }
+        if (this.players.length >= this.maxPlayers) {
+          conn.send({ type: 'join_rejected', reason: 'Lobby is full.' } as NetMessage);
+          setTimeout(() => conn.close(), 150);
+          return;
+        }
+
+        const slotIdx = this.players.length % PLAYER_COLORS.length;
+        const color = PLAYER_COLORS[slotIdx];
+        const preset =
+          typeof msg.avatarPreset === 'number'
+            ? ((msg.avatarPreset % 8) + 8) % 8
+            : slotIdx;
+        const info: PlayerLobbyInfo = {
+          id: conn.peer,
+          name: msg.name.slice(0, 18) || 'Survivor',
+          isHost: false,
+          ready: false,
+          color,
+          avatarPreset: preset,
+        };
+        // Idempotent duplicate guard
+        if (!this.players.some((p) => p.id === conn.peer)) {
+          this.players.push(info);
+        }
+        this.clientConns.set(conn.peer, conn);
+
+        conn.send({
+          type: 'join_accepted',
+          playerId: conn.peer,
+          players: this.players,
+          maxPlayers: this.maxPlayers,
+          roomCode: this.roomCode,
+        } as NetMessage);
+
+        this.broadcastToClients(
+          { type: 'lobby_update', players: this.players, maxPlayers: this.maxPlayers },
+          conn.peer
+        );
+        this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+      } else {
+        this.handleMessageFromClient(conn.peer, msg);
+      }
+    });
+
+    conn.on('close', () => {
+      this.clientConns.delete(conn.peer);
+      this.players = this.players.filter((p) => p.id !== conn.peer);
+      this.callbacks.onRemotePlayerRemoved(conn.peer);
+      this.broadcastToClients({
+        type: 'lobby_update',
+        players: this.players,
+        maxPlayers: this.maxPlayers,
+      });
+      this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+    });
+  }
+
+  private handleMessageFromClient(senderId: string, msg: NetMessage): void {
+    switch (msg.type) {
+      case 'player_ready': {
+        this.players = this.players.map((p) =>
+          p.id === senderId ? { ...p, ready: msg.ready } : p
+        );
+        this.broadcastToClients({
+          type: 'lobby_update',
+          players: this.players,
+          maxPlayers: this.maxPlayers,
+        });
+        this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+        break;
+      }
+
+      case 'player_avatar_change': {
+        const preset = ((msg.avatarPreset % 8) + 8) % 8;
+        this.players = this.players.map((p) =>
+          p.id === senderId ? { ...p, avatarPreset: preset } : p
+        );
+        this.broadcastToClients({
+          type: 'lobby_update',
+          players: this.players,
+          maxPlayers: this.maxPlayers,
+        });
+        this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+        break;
+      }
+
+      case 'player_state': {
+        this.callbacks.onRemotePlayerUpdate(msg.state);
+        this.broadcastToClients(msg, senderId);
+        break;
+      }
+
+      case 'PICKUP':
+        this.processPickupDelta(msg.id, msg.action);
+        break;
+
+      case 'world_action': {
+        this.processAuthoritativeAction(msg.action);
+        break;
+      }
+
+      case 'ping': {
+        this.callbacks.onPingReceived(msg.ping);
+        this.broadcastToClients(msg, senderId);
+        break;
+      }
+
+      case 'player_downed': {
+        this.progress = {
+          ...this.progress,
+          playersAlive: Math.max(0, this.progress.playersAlive - 1),
+        };
+        if (this.progress.playersAlive <= 0) {
+          this.triggerAuthoritativeEnding('lost_in_fog');
+        } else {
+          this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+          this.callbacks.onWorldSync(this.progress);
+        }
+        break;
+      }
+
+      case 'player_revived': {
+        this.progress = {
+          ...this.progress,
+          playersAlive: Math.min(this.progress.totalPlayers, this.progress.playersAlive + 1),
+        };
+        this.broadcastToClients(msg);
+        this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+        this.callbacks.onWorldSync(this.progress);
+        if (msg.targetPlayerId === this.localPlayerId) {
+          this.callbacks.onLocalRevived(msg.reviverName);
+        }
+        break;
+      }
+    }
+  }
+
+  private handleMessageFromHost(msg: NetMessage): void {
+    switch (msg.type) {
+      case 'lobby_update':
+        this.players = msg.players;
+        this.maxPlayers = msg.maxPlayers;
+        this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+        break;
+
+      case 'game_start':
+        this.gameStarted = true;
+        this.progress = msg.progress;
+        this.callbacks.onGameStart(msg.progress);
+        break;
+
+      case 'player_state':
+        if (msg.state.id !== this.localPlayerId) {
+          this.callbacks.onRemotePlayerUpdate(msg.state);
+        }
+        break;
+
+      case 'PICKUP':
+        // Compact idempotent delta: apply action locally without full world state transfer
+        this.processClientPickupDelta(msg.action);
+        break;
+
+      case 'world_sync':
+        this.progress = msg.progress;
+        this.callbacks.onWorldSync(msg.progress);
+        break;
+
+      case 'entities_sync':
+        this.callbacks.onEntitiesSync(msg.entities);
+        break;
+
+      case 'ping':
+        this.callbacks.onPingReceived(msg.ping);
+        break;
+
+      case 'dialogue_event':
+        this.callbacks.onDialogueEvent(msg.event);
+        break;
+
+      case 'player_revived':
+        if (msg.targetPlayerId === this.localPlayerId) {
+          this.callbacks.onLocalRevived(msg.reviverName);
+        }
+        break;
+
+      case 'trigger_ending':
+        this.progress = { ...this.progress, endingTriggered: msg.endingId };
+        this.callbacks.onEndingTriggered(msg.endingId, msg.sacrificeName);
+        break;
+    }
+  }
+
+  public setLocalAvatarPreset(preset: number): void {
+    const safe = ((preset % 8) + 8) % 8;
+    this.localAvatarPreset = safe;
+    if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'player_avatar_change', avatarPreset: safe } as NetMessage);
+    } else if (this.mode === 'host') {
+      this.players = this.players.map((p) =>
+        p.id === this.localPlayerId ? { ...p, avatarPreset: safe } : p
+      );
+      this.broadcastToClients({
+        type: 'lobby_update',
+        players: this.players,
+        maxPlayers: this.maxPlayers,
+      });
+      this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+    }
+  }
+
+  public setLocalReady(ready: boolean): void {
+    if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'player_ready', ready } as NetMessage);
+    } else if (this.mode === 'host') {
+      this.players = this.players.map((p) =>
+        p.id === this.localPlayerId ? { ...p, ready } : p
+      );
+      this.broadcastToClients({
+        type: 'lobby_update',
+        players: this.players,
+        maxPlayers: this.maxPlayers,
+      });
+      this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+    }
+  }
+
+  public setMaxPlayers(maxPlayers: number): void {
+    if (this.mode !== 'host') return;
+    this.maxPlayers = Math.max(this.players.length, Math.min(8, maxPlayers));
+    this.broadcastToClients({
+      type: 'lobby_update',
+      players: this.players,
+      maxPlayers: this.maxPlayers,
+    });
+    this.callbacks.onLobbyChanged([...this.players], this.maxPlayers, this.roomCode);
+  }
+
+  public startGameFromLobby(): void {
+    if (this.mode !== 'host') return;
+    this.gameStarted = true;
+    this.progress = createInitialProgress(this.players.length);
+    this.broadcastToClients({ type: 'game_start', progress: this.progress });
+    this.callbacks.onGameStart(this.progress);
+    const intro = getPrologueIntroSubtitle();
+    this.broadcastDialogueEvent(intro);
+  }
+
+  public broadcastDialogueEvent(event: StorySubtitleEvent): void {
+    this.callbacks.onDialogueEvent(event);
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'dialogue_event', event });
+    }
+  }
+
+  public sendLocalPlayerState(
+    state: Omit<RemotePlayerState, 'id' | 'name' | 'color' | 'avatarPreset' | 'lastUpdated'>
+  ): void {
+    if (this.mode === 'solo') return;
+    const now = performance.now();
+    if (now - this.lastStateSentAt < 50) return; // 20Hz cap
+    this.lastStateSentAt = now;
+
+    const myInfo = this.players.find((p) => p.id === this.localPlayerId);
+    const fullState: RemotePlayerState = {
+      ...state,
+      id: this.localPlayerId,
+      name: this.localPlayerName,
+      color: myInfo?.color ?? '#e7e2d5',
+      avatarPreset: myInfo?.avatarPreset ?? this.localAvatarPreset,
+      lastUpdated: Date.now(),
+    };
+
+    const msg: NetMessage = { type: 'player_state', state: fullState };
+    if (this.mode === 'host') {
+      this.broadcastToClients(msg);
+    } else if (this.hostConn?.open) {
+      this.hostConn.send(msg);
+    }
+  }
+
+  public sendRevivePlayer(targetPlayerId: string): void {
+    const msg: NetMessage = {
+      type: 'player_revived',
+      targetPlayerId,
+      reviverName: this.localPlayerName,
+    };
+    if (this.mode === 'host') {
+      this.progress = {
+        ...this.progress,
+        playersAlive: Math.min(this.progress.totalPlayers, this.progress.playersAlive + 1),
+      };
+      this.broadcastToClients(msg);
+      this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+      this.callbacks.onWorldSync(this.progress);
+    } else if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send(msg);
+    }
+  }
+
+  public sendPickupDelta(id: string, action: WorldActionPayload): void {
+    if (this.mode === 'solo' || this.mode === 'host') {
+      this.processPickupDelta(id, action);
+    } else if (this.hostConn?.open) {
+      this.hostConn.send({ type: 'PICKUP', id, action } as NetMessage);
+    }
+  }
+
+  private processPickupDelta(id: string, action: WorldActionPayload): void {
+    const { next, dialogue } = applyWorldAction(this.progress, action);
+    this.progress = next;
+    if (this.mode === 'host') {
+      // Broadcast tiny JSON delta instead of full world array
+      this.broadcastToClients({ type: 'PICKUP', id, action });
+    }
+    this.callbacks.onWorldSync(next);
+    if (dialogue) {
+      this.broadcastDialogueEvent(dialogue);
+    }
+    if (next.endingTriggered) {
+      this.triggerAuthoritativeEnding(
+        next.endingTriggered,
+        next.sacrificePlayerName ?? undefined
+      );
+    }
+  }
+
+  private processClientPickupDelta(action: WorldActionPayload): void {
+    const { next } = applyWorldAction(this.progress, action);
+    this.progress = next;
+    this.callbacks.onWorldSync(next);
+  }
+
+  public sendWorldAction(action: WorldActionPayload): void {
+    if (this.mode === 'solo' || this.mode === 'host') {
+      this.processAuthoritativeAction(action);
+    } else if (this.hostConn?.open) {
+      this.hostConn.send({ type: 'world_action', action } as NetMessage);
+    }
+  }
+
+  private processAuthoritativeAction(action: WorldActionPayload): void {
+    const { next, dialogue } = applyWorldAction(this.progress, action);
+    this.progress = next;
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'world_sync', progress: next });
+    }
+    this.callbacks.onWorldSync(next);
+
+    if (dialogue) {
+      this.broadcastDialogueEvent(dialogue);
+    }
+
+    if (next.endingTriggered) {
+      this.triggerAuthoritativeEnding(
+        next.endingTriggered,
+        next.sacrificePlayerName ?? undefined
+      );
+    }
+  }
+
+  public syncEntities(entities: EntitySyncState[]): void {
+    if (this.mode !== 'host') return;
+    this.broadcastToClients({ type: 'entities_sync', entities });
+  }
+
+  public updateAuthoritativeFogTimer(newSeconds: number): void {
+    if (this.mode === 'client') return;
+    this.progress = { ...this.progress, fogTimerSeconds: Math.max(0, newSeconds) };
+    if (this.progress.fogTimerSeconds <= 0 && !this.progress.endingTriggered) {
+      this.triggerAuthoritativeEnding('lost_in_fog');
+    }
+  }
+
+  public reportLocalDowned(): void {
+    if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send({
+        type: 'player_downed',
+        playerId: this.localPlayerId,
+        playerName: this.localPlayerName,
+      } as NetMessage);
+    } else {
+      this.progress = {
+        ...this.progress,
+        playersAlive: Math.max(0, this.progress.playersAlive - 1),
+      };
+      if (this.progress.playersAlive <= 0) {
+        this.triggerAuthoritativeEnding('lost_in_fog');
+      } else {
+        if (this.mode === 'host') {
+          this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+        }
+        this.callbacks.onWorldSync(this.progress);
+      }
+    }
+  }
+
+  public triggerAuthoritativeEnding(endingId: EndingId, sacrificeName?: string): void {
+    if (this.mode === 'client') return;
+    this.progress = { ...this.progress, endingTriggered: endingId };
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'trigger_ending', endingId, sacrificeName });
+    }
+    this.callbacks.onEndingTriggered(endingId, sacrificeName);
+  }
+
+  public sendPing(x: number, y: number, z: number, label = 'Look here'): PingMarker {
+    const ping: PingMarker = {
+      id: `${this.localPlayerId}-${Date.now()}`,
+      playerId: this.localPlayerId,
+      playerName: this.localPlayerName,
+      x,
+      y,
+      z,
+      label,
+      createdAt: Date.now(),
+    };
+    this.callbacks.onPingReceived(ping);
+
+    const msg: NetMessage = { type: 'ping', ping };
+    if (this.mode === 'host') {
+      this.broadcastToClients(msg);
+    } else if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send(msg);
+    }
+    return ping;
+  }
+
+  private broadcastToClients(msg: NetMessage, excludePeerId?: string): void {
+    this.clientConns.forEach((conn, peerId) => {
+      if (peerId !== excludePeerId && conn.open) {
+        conn.send(msg);
+      }
+    });
+  }
+
+  public disconnect(): void {
+    this.clientConns.forEach((c) => {
+      try {
+        c.close();
+      } catch {
+        // ignore
+      }
+    });
+    this.clientConns.clear();
+    try {
+      this.hostConn?.close();
+    } catch {
+      // ignore
+    }
+    this.hostConn = null;
+    try {
+      this.peer?.destroy();
+    } catch {
+      // ignore
+    }
+    this.peer = null;
+    this.players = [];
+    this.gameStarted = false;
+  }
+}
