@@ -17,6 +17,9 @@ export interface GameTextureSet {
   floorPlanksBump: THREE.CanvasTexture;
   cogonThatch: THREE.CanvasTexture;
   cogonThatchBump: THREE.CanvasTexture;
+  paperNote: THREE.CanvasTexture;
+  barrioSign: THREE.CanvasTexture;
+  shedSign: THREE.CanvasTexture;
 }
 
 function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -262,37 +265,75 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
   }
   const floorPlanksBump = finalizeTexture(floorBumpC, 6, 6, aniso, true);
 
-  // 10. Weathered Wet Asphalt with reflective rainwater puddle masks
-  const [asphaltC, aCtx] = makeCanvas(256, 256);
-  const [asphaltRC, arCtx] = makeCanvas(256, 256);
-  aCtx.fillStyle = '#1f2226';
-  aCtx.fillRect(0, 0, 256, 256);
-  arCtx.fillStyle = '#dcdcdc'; // high roughness by default
-  arCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 1600; i++) {
-    const x = Math.random() * 256;
-    const y = Math.random() * 256;
-    const g = 24 + Math.floor(Math.random() * 28);
-    aCtx.fillStyle = `rgb(${g},${g + 2},${g + 4})`;
+  // 10. High-Contrast Cracked Wet Asphalt Road (wheel ruts, faded yellow dashes, reflective puddles)
+  const [asphaltC, aCtx] = makeCanvas(512, 512);
+  const [asphaltRC, arCtx] = makeCanvas(512, 512);
+  aCtx.fillStyle = '#181a1f';
+  aCtx.fillRect(0, 0, 512, 512);
+  arCtx.fillStyle = '#e0e0e0';
+  arCtx.fillRect(0, 0, 512, 512);
+  // Subtle aggregate grain
+  for (let i = 0; i < 4200; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const g = 18 + Math.floor(Math.random() * 26);
+    aCtx.fillStyle = `rgb(${g},${g + 2},${g + 5})`;
     aCtx.fillRect(x, y, 2, 2);
   }
-  // Smooth glossy rainwater patches (low roughness = specular streetlight reflections!)
+  // Darker damp longitudinal wheel ruts
+  [145, 367].forEach((rx) => {
+    const g = aCtx.createLinearGradient(rx - 44, 0, rx + 44, 0);
+    g.addColorStop(0, 'rgba(8,10,14,0)');
+    g.addColorStop(0.5, 'rgba(8,10,14,0.42)');
+    g.addColorStop(1, 'rgba(8,10,14,0)');
+    aCtx.fillStyle = g;
+    aCtx.fillRect(rx - 44, 0, 88, 512);
+    arCtx.fillStyle = 'rgba(70,70,70,0.45)';
+    arCtx.fillRect(rx - 30, 0, 60, 512);
+  });
+  // Faded 1980s yellow center dashes
+  aCtx.fillStyle = 'rgba(182, 146, 56, 0.42)';
+  aCtx.fillRect(249, 28, 14, 130);
+  aCtx.fillRect(249, 284, 14, 130);
+  // Cracks across worn asphalt
+  aCtx.strokeStyle = 'rgba(6, 8, 12, 0.85)';
+  aCtx.lineWidth = 2;
+  for (let c = 0; c < 14; c++) {
+    let cx = Math.random() * 512;
+    let cy = Math.random() * 512;
+    aCtx.beginPath();
+    aCtx.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (Math.random() - 0.5) * 46;
+      cy += Math.random() * 34;
+      aCtx.lineTo(cx, cy);
+    }
+    aCtx.stroke();
+  }
+  // Soft specular rainwater puddles
   for (let i = 0; i < 10; i++) {
-    const px = Math.random() * 256;
-    const py = Math.random() * 256;
-    const rx = 20 + Math.random() * 34;
-    const ry = 12 + Math.random() * 22;
-    aCtx.fillStyle = 'rgba(18, 26, 36, 0.55)';
+    const px = 40 + Math.random() * 432;
+    const py = 40 + Math.random() * 432;
+    const rx = 28 + Math.random() * 52;
+    const ry = 18 + Math.random() * 36;
+    const pg = aCtx.createRadialGradient(px, py, 4, px, py, Math.max(rx, ry));
+    pg.addColorStop(0, 'rgba(14, 22, 34, 0.62)');
+    pg.addColorStop(1, 'rgba(14, 22, 34, 0)');
+    aCtx.fillStyle = pg;
     aCtx.beginPath();
     aCtx.ellipse(px, py, rx, ry, Math.random() * Math.PI, 0, Math.PI * 2);
     aCtx.fill();
-    arCtx.fillStyle = 'rgba(26, 26, 26, 0.85)';
+
+    const rg = arCtx.createRadialGradient(px, py, 4, px, py, Math.max(rx, ry));
+    rg.addColorStop(0, 'rgba(18, 18, 18, 0.92)');
+    rg.addColorStop(1, 'rgba(220, 220, 220, 0)');
+    arCtx.fillStyle = rg;
     arCtx.beginPath();
     arCtx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
     arCtx.fill();
   }
-  const wetAsphalt = finalizeTexture(asphaltC, 2, 12, aniso);
-  const wetAsphaltRough = finalizeTexture(asphaltRC, 2, 12, aniso, true);
+  const wetAsphalt = finalizeTexture(asphaltC, 1, 5, aniso);
+  const wetAsphaltRough = finalizeTexture(asphaltRC, 1, 5, aniso, true);
 
   // 11. Rusted Tin Roughness Map (rust is matte, damp iron streaks are glossier)
   const [ironRC, irCtx] = makeCanvas(256, 256);
@@ -326,6 +367,72 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
   const cogonThatch = finalizeTexture(thatchC, 3, 2, aniso);
   const cogonThatchBump = finalizeTexture(thatchBC, 3, 2, aniso, true);
 
+  // 13. Aged Sepia Paper Note / Telegram Sheet with Ink Lines
+  const [noteC, nCtx] = makeCanvas(256, 256);
+  nCtx.fillStyle = '#d8c7a3';
+  nCtx.fillRect(0, 0, 256, 256);
+  const nGrad = nCtx.createRadialGradient(128, 128, 20, 128, 128, 170);
+  nGrad.addColorStop(0, 'rgba(248, 238, 214, 0.35)');
+  nGrad.addColorStop(1, 'rgba(110, 82, 46, 0.52)');
+  nCtx.fillStyle = nGrad;
+  nCtx.fillRect(0, 0, 256, 256);
+  // Subtle header stamp & dark ink text rows
+  nCtx.fillStyle = 'rgba(120, 34, 24, 0.55)';
+  nCtx.fillRect(28, 28, 108, 10);
+  nCtx.fillStyle = 'rgba(38, 26, 18, 0.62)';
+  for (let row = 0; row < 10; row++) {
+    const w = row % 4 === 3 ? 115 : 178 + Math.random() * 20;
+    nCtx.fillRect(28, 56 + row * 17, w, 4);
+  }
+  const paperNote = finalizeTexture(noteC, 1, 1, aniso);
+  paperNote.wrapS = THREE.ClampToEdgeWrapping;
+  paperNote.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 14. Faded "BARRIO SAN ISIDRO" Wooden Archway Signboard
+  const [bSignC, bsCtx] = makeCanvas(512, 128);
+  bsCtx.fillStyle = '#241b14';
+  bsCtx.fillRect(0, 0, 512, 128);
+  bsCtx.strokeStyle = '#6c5838';
+  bsCtx.lineWidth = 8;
+  bsCtx.strokeRect(8, 8, 496, 112);
+  bsCtx.fillStyle = 'rgba(220, 204, 170, 0.78)';
+  bsCtx.font = 'bold 40px Georgia, serif';
+  bsCtx.textAlign = 'center';
+  bsCtx.textBaseline = 'middle';
+  bsCtx.fillText('BARRIO SAN ISIDRO', 256, 56);
+  bsCtx.fillStyle = 'rgba(182, 134, 72, 0.65)';
+  bsCtx.font = '18px monospace';
+  bsCtx.fillText('EST. 1924', 256, 94);
+  for (let i = 0; i < 160; i++) {
+    bsCtx.fillStyle = 'rgba(18,14,10,0.28)';
+    bsCtx.fillRect(Math.random() * 512, Math.random() * 128, 6 + Math.random() * 14, 2 + Math.random() * 8);
+  }
+  const barrioSign = finalizeTexture(bSignC, 1, 1, aniso);
+  barrioSign.wrapS = THREE.ClampToEdgeWrapping;
+  barrioSign.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 15. Weathered 1980s Green/Yellow Painted Metal Waiting Shed Sign
+  const [sSignC, ssCtx] = makeCanvas(256, 96);
+  ssCtx.fillStyle = '#1f3a28';
+  ssCtx.fillRect(0, 0, 256, 96);
+  ssCtx.strokeStyle = '#c8a434';
+  ssCtx.lineWidth = 6;
+  ssCtx.strokeRect(6, 6, 244, 84);
+  ssCtx.fillStyle = '#e5cf7e';
+  ssCtx.font = 'bold 24px sans-serif';
+  ssCtx.textAlign = 'center';
+  ssCtx.textBaseline = 'middle';
+  ssCtx.fillText('STOP · BRGY. 4', 128, 38);
+  ssCtx.font = '14px monospace';
+  ssCtx.fillText('WAITING SHED', 128, 66);
+  for (let i = 0; i < 65; i++) {
+    ssCtx.fillStyle = 'rgba(92, 42, 18, 0.35)';
+    ssCtx.fillRect(Math.random() * 256, Math.random() * 96, 8 + Math.random() * 16, 4 + Math.random() * 10);
+  }
+  const shedSign = finalizeTexture(sSignC, 1, 1, aniso);
+  shedSign.wrapS = THREE.ClampToEdgeWrapping;
+  shedSign.wrapT = THREE.ClampToEdgeWrapping;
+
   return {
     adobeStone,
     adobeStoneBump,
@@ -343,6 +450,9 @@ export function createProceduralTextures(maxAnisotropy: number): GameTextureSet 
     floorPlanksBump,
     cogonThatch,
     cogonThatchBump,
+    paperNote,
+    barrioSign,
+    shedSign,
   };
 }
 

@@ -1384,8 +1384,335 @@ export class AudioEngine {
     noise.stop(now + 1.15);
   }
 
+  // =========================================================================
+  // v3.0 Proximity Voice Chat, Walkie-Talkie, Hazards, Polaroid & Mimic SFX
+  // =========================================================================
+  private voiceNodes: Map<
+    string,
+    {
+      source: MediaStreamAudioSourceNode;
+      filter: BiquadFilterNode;
+      panner: PannerNode;
+      gain: GainNode;
+    }
+  > = new Map();
+  private radioStaticGain: GainNode | null = null;
+  private radioStaticSource: AudioBufferSourceNode | null = null;
+  private weatherIntensity = 0.25;
+
+  public attachRemoteVoiceStream(peerId: string, stream: MediaStream): void {
+    this.init();
+    if (!this.ctx || !this.masterGain) return;
+    this.detachRemoteVoiceStream(peerId);
+    try {
+      const source = this.ctx.createMediaStreamSource(stream);
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 3400;
+      const panner = this.ctx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 2.6;
+      panner.maxDistance = 30;
+      panner.rolloffFactor = 1.6;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.85;
+      source.connect(filter);
+      filter.connect(panner);
+      panner.connect(gain);
+      gain.connect(this.masterGain);
+      this.voiceNodes.set(peerId, { source, filter, panner, gain });
+    } catch {
+      // ignore unsupported stream
+    }
+  }
+
+  public updateRemoteVoiceSpatial(
+    peerId: string,
+    x: number,
+    y: number,
+    z: number,
+    distance: number,
+    muffled: boolean,
+    viaRadio: boolean
+  ): void {
+    const node = this.voiceNodes.get(peerId);
+    if (!node || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    node.panner.positionX.setTargetAtTime(x, now, 0.05);
+    node.panner.positionY.setTargetAtTime(y, now, 0.05);
+    node.panner.positionZ.setTargetAtTime(z, now, 0.05);
+    if (viaRadio) {
+      node.filter.type = 'bandpass';
+      node.filter.frequency.setTargetAtTime(1450, now, 0.06);
+      node.filter.Q.setTargetAtTime(1.1, now, 0.06);
+      node.gain.gain.setTargetAtTime(distance < 48 ? 0.92 : 0.25, now, 0.06);
+    } else {
+      node.filter.type = 'lowpass';
+      node.filter.frequency.setTargetAtTime(muffled ? 680 : 3800, now, 0.06);
+      node.filter.Q.setTargetAtTime(0.7, now, 0.06);
+      const atten = distance > 28 ? 0 : Math.max(0, 1 - distance / 28);
+      node.gain.gain.setTargetAtTime(atten * (muffled ? 0.55 : 1.0), now, 0.06);
+    }
+  }
+
+  public detachRemoteVoiceStream(peerId: string): void {
+    const node = this.voiceNodes.get(peerId);
+    if (!node) return;
+    try {
+      node.source.disconnect();
+      node.filter.disconnect();
+      node.panner.disconnect();
+      node.gain.disconnect();
+    } catch {
+      // ignore
+    }
+    this.voiceNodes.delete(peerId);
+  }
+
+  public setRadioStatic(active: boolean): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (active && !this.radioStaticSource) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1850;
+      bp.Q.value = 1.6;
+      const g = this.ctx.createGain();
+      g.gain.value = 0.0;
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start();
+      this.radioStaticSource = src;
+      this.radioStaticGain = g;
+    }
+    if (this.radioStaticGain) {
+      this.radioStaticGain.gain.setTargetAtTime(active ? 0.14 : 0.0, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  public playRadioBeep(on: boolean): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(on ? 1040 : 760, now);
+    osc.frequency.setValueAtTime(on ? 1320 : 520, now + 0.045);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.08, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  public playDialClick(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(920 + Math.random() * 140, now);
+    osc.frequency.exponentialRampToValueAtTime(240, now + 0.032);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.042);
+  }
+
+  public playCreakHazard(isGlass: boolean): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (isGlass && this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 3400;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.32, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(this.masterGain);
+      src.start(now);
+      src.stop(now + 0.25);
+    } else {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(165, now);
+      osc.frequency.linearRampToValueAtTime(112, now + 0.14);
+      osc.frequency.linearRampToValueAtTime(148, now + 0.24);
+      osc.frequency.exponentialRampToValueAtTime(68, now + 0.42);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 520;
+      bp.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.22, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.48);
+    }
+  }
+
+  public playCameraFlash(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Mechanical shutter snap
+    const snap = this.ctx.createBufferSource();
+    snap.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 2200;
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.45, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    snap.connect(bp);
+    bp.connect(sg);
+    sg.connect(this.masterGain);
+    snap.start(now);
+    snap.stop(now + 0.09);
+
+    // Classic 1984 Polaroid capacitor recharge whine
+    const whine = this.ctx.createOscillator();
+    whine.type = 'sine';
+    whine.frequency.setValueAtTime(1100, now + 0.08);
+    whine.frequency.exponentialRampToValueAtTime(4200, now + 1.4);
+    const wg = this.ctx.createGain();
+    wg.gain.setValueAtTime(0.001, now + 0.08);
+    wg.gain.linearRampToValueAtTime(0.032, now + 0.25);
+    wg.gain.exponentialRampToValueAtTime(0.001, now + 1.55);
+    whine.connect(wg);
+    wg.connect(this.masterGain);
+    whine.start(now + 0.08);
+    whine.stop(now + 1.6);
+  }
+
+  public playThunderScaled(intensity = 0.8): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = false;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420 * intensity + 120, now);
+    lp.frequency.exponentialRampToValueAtTime(65, now + 2.8);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.45 * Math.min(1, intensity), now + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 3.0);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 3.1);
+  }
+
+  public setWeatherIntensity(level: number): void {
+    this.weatherIntensity = Math.max(0.15, Math.min(1.0, level));
+    if (this.rainGain && this.ctx) {
+      this.rainGain.gain.setTargetAtTime(0.08 + this.weatherIntensity * 0.24, this.ctx.currentTime, 0.8);
+    }
+  }
+
+  public playMimicCall3D(x: number, y: number, z: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = 3;
+    panner.maxDistance = 42;
+    panner.positionX.value = x;
+    panner.positionY.value = y;
+    panner.positionZ.value = z;
+    panner.connect(this.masterGain);
+
+    // Eerie hollow formant whisper echoing like a distant friend calling out
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f1 = this.ctx.createBiquadFilter();
+    f1.type = 'bandpass';
+    f1.frequency.setValueAtTime(520, now);
+    f1.frequency.linearRampToValueAtTime(840, now + 0.35);
+    f1.frequency.linearRampToValueAtTime(480, now + 0.95);
+    f1.Q.value = 6.5;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.42, now + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+
+    src.connect(f1);
+    f1.connect(g);
+    g.connect(panner);
+    src.start(now);
+    src.stop(now + 1.2);
+    window.setTimeout(() => {
+      try {
+        panner.disconnect();
+      } catch {
+        // ignore
+      }
+    }, 1300);
+  }
+
+  public playSpiritChime3D(x: number, y: number, z: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.refDistance = 3;
+    panner.maxDistance = 50;
+    panner.positionX.value = x;
+    panner.positionY.value = y;
+    panner.positionZ.value = z;
+    panner.connect(this.masterGain);
+
+    [880, 1174.66].forEach((freq, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now + i * 0.12);
+      g.gain.linearRampToValueAtTime(0.18, now + i * 0.12 + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.12 + 1.2);
+      osc.connect(g);
+      g.connect(panner);
+      osc.start(now + i * 0.12);
+      osc.stop(now + i * 0.12 + 1.3);
+    });
+    window.setTimeout(() => {
+      try {
+        panner.disconnect();
+      } catch {
+        // ignore
+      }
+    }, 1600);
+  }
+
   public dispose(): void {
     try {
+      this.radioStaticSource?.stop();
+      this.voiceNodes.forEach((n) => {
+        n.source.disconnect();
+        n.filter.disconnect();
+        n.panner.disconnect();
+        n.gain.disconnect();
+      });
+      this.voiceNodes.clear();
       this.droneOsc1?.stop();
       this.droneOsc2?.stop();
       this.tinnitusOsc?.stop();

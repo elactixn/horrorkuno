@@ -19,6 +19,7 @@ interface DialogueUIProps {
   onSubmitTrapdoorLock: (code: string) => boolean;
   onCloseBrazierChoice: () => void;
   onSubmitBrazierChoice: (includeFake: boolean) => void;
+  onDialClick?: () => void;
 }
 
 /**
@@ -41,6 +42,7 @@ export function DialogueUI({
   onSubmitTrapdoorLock,
   onCloseBrazierChoice,
   onSubmitBrazierChoice,
+  onDialClick,
 }: DialogueUIProps) {
   const [dials, setDials] = useState<[number, number, number, number]>([0, 0, 0, 0]);
   const [lockError, setLockError] = useState(false);
@@ -55,6 +57,7 @@ export function DialogueUI({
 
   const stepDial = (index: 0 | 1 | 2 | 3, delta: number) => {
     setLockError(false);
+    onDialClick?.();
     setDials((prev) => {
       const next: [number, number, number, number] = [...prev];
       next[index] = (next[index] + delta + 10) % 10;
@@ -155,16 +158,16 @@ export function DialogueUI({
         <div className="fixed inset-0 z-30 flex items-center justify-center p-4 md:p-8 bg-[#070809]/88 pointer-events-auto">
           <div className="relative w-full max-w-2xl bg-[#ead9b5] text-[#231911] border-2 border-[#755b39] shadow-2xl overflow-hidden">
             <div
-              className="p-6 md:p-8 space-y-5"
+              className="p-6 md:p-8 space-y-5 relative"
               style={{
                 background:
-                  'radial-gradient(circle at 20% 15%, rgba(255,248,225,0.5), transparent 60%), radial-gradient(circle at 85% 90%, rgba(112,74,30,0.3), transparent 60%), #e6d5af',
+                  'radial-gradient(circle at 20% 15%, rgba(255,248,225,0.55), transparent 60%), radial-gradient(circle at 85% 90%, rgba(112,74,30,0.34), transparent 60%), repeating-linear-gradient(0deg, rgba(84,60,34,0.03) 0px, rgba(84,60,34,0.03) 1px, transparent 1px, transparent 4px), #e3d1a7',
               }}
             >
-              <div className="flex items-start justify-between gap-4 border-b border-[#b0966c] pb-4">
+              <div className="flex items-start justify-between gap-4 border-b-2 border-dashed border-[#9b8055] pb-4">
                 <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#64492b] font-mono-code">
-                    <span>Document 0{activeNote.number} of 08</span>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-[#7c2d12] font-mono-code">
+                    <span>PT&amp;T Telegram · Doc 0{activeNote.number}/08</span>
                     <span aria-hidden="true">·</span>
                     <span>{activeNote.date}</span>
                     <span aria-hidden="true">·</span>
@@ -173,7 +176,7 @@ export function DialogueUI({
                   <h2 className="font-display text-xl md:text-2xl font-semibold text-[#1c130b] leading-snug">
                     {activeNote.title}
                   </h2>
-                  <p className="text-xs text-[#543d24]">{activeNote.author}</p>
+                  <p className="text-xs font-mono-code text-[#543d24]">{activeNote.author}</p>
                 </div>
 
                 <button
@@ -188,19 +191,19 @@ export function DialogueUI({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2">
-                  <p className="text-[11px] font-semibold tracking-[0.14em] text-[#7c2d12]">
+                  <p className="text-[11px] font-semibold tracking-[0.14em] text-[#7c2d12] font-mono-code">
                     Orihinal na Sulat (Tagalog)
                   </p>
-                  <p className="text-sm italic leading-relaxed text-[#2b1d12]">
+                  <p className="text-sm italic font-serif leading-relaxed text-[#2b1d12]">
                     {activeNote.tagalog}
                   </p>
                 </div>
 
-                <div className="space-y-2 md:border-l md:border-[#bfa77b] md:pl-6">
-                  <p className="text-[11px] font-semibold tracking-[0.14em] text-[#543d24]">
-                    English Translation
+                <div className="space-y-2 md:border-l md:border-[#b59b70] md:pl-6">
+                  <p className="text-[11px] font-semibold tracking-[0.14em] text-[#543d24] font-mono-code">
+                    English Transcript
                   </p>
-                  <p className="text-sm leading-relaxed text-[#1f160e]">{activeNote.english}</p>
+                  <p className="text-sm font-mono-code leading-relaxed text-[#1f160e]">{activeNote.english}</p>
                 </div>
               </div>
 
@@ -280,26 +283,31 @@ export function DialogueUI({
               {([0, 1, 2, 3] as const).map((idx) => (
                 <div
                   key={idx}
-                  className="flex flex-col items-center bg-[#0b0a09] border border-[#2c251f] py-3 space-y-2"
+                  className="flex flex-col items-center bg-gradient-to-b from-[#2b2015] via-[#17120c] to-[#2b2015] border border-[#6e5230] py-3 space-y-2 shadow-inner"
                 >
-                  <span className="text-[10px] tracking-[0.16em] text-[#8f877d]">
+                  <span className="text-[10px] tracking-[0.16em] text-[#c79a52]">
                     {idx === 0 ? 'I' : idx === 1 ? 'II' : idx === 2 ? 'III' : 'IV'}
                   </span>
                   <button
                     type="button"
                     onClick={() => stepDial(idx, 1)}
-                    className="p-1.5 text-[#c7bfb4] hover:text-[#f59e0b] cursor-pointer"
+                    className="p-1.5 text-[#d4b47c] hover:text-[#fbbf24] cursor-pointer"
                     aria-label={`Increase dial ${idx + 1}`}
                   >
                     <ChevronUp className="w-5 h-5" />
                   </button>
-                  <span className="font-mono-code text-3xl text-[#f5f0e6] w-12 text-center py-1 bg-[#171412] border border-[#3a3026]">
+                  <button
+                    type="button"
+                    onClick={() => stepDial(idx, 1)}
+                    className="font-mono-code text-3xl text-[#fef3c7] w-12 text-center py-1 bg-[#120d08] border border-[#856235] cursor-pointer hover:border-[#f59e0b]"
+                    title="Click to rotate brass wheel"
+                  >
                     {dials[idx]}
-                  </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => stepDial(idx, -1)}
-                    className="p-1.5 text-[#c7bfb4] hover:text-[#f59e0b] cursor-pointer"
+                    className="p-1.5 text-[#d4b47c] hover:text-[#fbbf24] cursor-pointer"
                     aria-label={`Decrease dial ${idx + 1}`}
                   >
                     <ChevronDown className="w-5 h-5" />

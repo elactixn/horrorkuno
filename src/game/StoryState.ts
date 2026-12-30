@@ -153,6 +153,20 @@ export function createInitialProgress(totalPlayers: number): WorldProgressState 
     totalPlayers: count,
     endingTriggered: null,
     startedAt: Date.now(),
+    runSeed: Math.floor(Math.random() * 999999) + 1,
+    polaroidFound: false,
+    playerStats: {},
+  };
+}
+
+export function createSeededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
@@ -211,9 +225,10 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
           ? 'Cut the chained Barrio Archway Gate'
           : 'Retrieve Bolt Cutters from the Sari-Sari Store',
         subtasks: [
-          { label: "Lola Soling's Pocket Watch (Waiting Shed)", done: progress.watchFound },
-          { label: 'Pry Sari-Sari Store shutter & take Bolt Cutters', done: progress.boltCuttersFound },
-          { label: 'Cut chain on Barrio Archway Gate', done: progress.archwayCut },
+          { label: 'Lola’s brass watch on the Waiting Shed bench', done: progress.watchFound },
+          { label: 'Pry Mang Kiko’s shuttered Sari-Sari Store', done: progress.sariShutterOpen },
+          { label: 'Take Bolt Cutters leaning by the counter', done: progress.boltCuttersFound },
+          { label: 'Cut the rusted padlock on Barrio Archway Gate', done: progress.archwayCut },
           ...sampTask,
         ],
       };
@@ -693,6 +708,12 @@ export function applyWorldAction(
           action.playerName,
           next.sampaguitaCollected.length
         );
+      }
+      break;
+
+    case 'collect_polaroid':
+      if (!next.polaroidFound) {
+        next.polaroidFound = true;
       }
       break;
 

@@ -88,6 +88,7 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [paused, setPaused] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(false);
   const [volume, setVolume] = useState<number>(0.72);
   const [sensitivity, setSensitivity] = useState<number>(0.0022);
   const [activeEnding, setActiveEnding] = useState<EndingId | null>(null);
@@ -207,6 +208,18 @@ export default function App() {
       onIsolationUpdate: (isolatedIds) => {
         sceneRef.current?.setIsolatedPlayerIds(isolatedIds);
       },
+      onSpiritPingReceived: (x, y, z) => {
+        sceneRef.current?.triggerSpiritChimeLocal(x, y, z);
+      },
+      onMimicCallReceived: (x, y, z, line) => {
+        sceneRef.current?.playRemoteMimicCall(x, y, z, line);
+      },
+      onRemoteVoiceStream: (peerId, stream) => {
+        audioRef.current?.attachRemoteVoiceStream(peerId, stream);
+      },
+      onRemoteVoiceEnded: (peerId) => {
+        audioRef.current?.detachRemoteVoiceStream(peerId);
+      },
     });
     network.setLocalAvatarPreset(loadSavedAvatar());
     networkRef.current = network;
@@ -254,6 +267,15 @@ export default function App() {
       onIsolationChanged: (isolatedIds) => {
         networkRef.current?.broadcastIsolation(isolatedIds);
       },
+      onSpiritPingCreated: (x, y, z) => {
+        networkRef.current?.sendSpiritPing(x, y, z);
+      },
+      onMimicCallTriggered: (x, y, z, line) => {
+        networkRef.current?.broadcastMimicCall(x, y, z, line);
+      },
+      onStatDelta: (delta) => {
+        networkRef.current?.sendStatDelta(delta);
+      },
       onSanityCollapsed: () => {
         if (networkRef.current?.mode === 'client') {
           networkRef.current.reportLocalDowned();
@@ -286,6 +308,13 @@ export default function App() {
       const next = !prev;
       audioRef.current?.setMuted(next);
       return next;
+    });
+  }, []);
+
+  const handleToggleVoice = useCallback(() => {
+    audioRef.current?.init();
+    void networkRef.current?.toggleVoiceChat().then((enabled) => {
+      setVoiceEnabled(enabled);
     });
   }, []);
 
@@ -428,7 +457,9 @@ export default function App() {
           activeSubtitle={activeSubtitle}
           activeWhisper={activeWhisper}
           roomCode={roomCode}
-          isMultiplayer={roomCode !== 'SOLO' && roomCode !== ''}
+          isMultiplayer={roomCode !== '' && roomCode !== 'SOLO'}
+          playersCount={players.length}
+          maxPlayers={maxPlayers}
           paused={paused}
           muted={muted}
           volume={volume}
@@ -447,6 +478,9 @@ export default function App() {
           onVolumeChange={handleVolumeChange}
           onSensitivityChange={handleSensitivityChange}
           onLeaveGame={handleLeaveGame}
+          voiceEnabled={voiceEnabled}
+          onToggleVoice={handleToggleVoice}
+          onDialClick={() => audioRef.current?.playDialClick()}
         />
       )}
 

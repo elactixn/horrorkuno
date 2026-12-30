@@ -68,6 +68,51 @@ export function EndingScreen({
             {ending.epilogue}
           </p>
 
+          {/* v3.0 Match Replay Stats: MVP & Most Scared */}
+          {(() => {
+            const list = Object.values(progress.playerStats ?? {});
+            if (list.length === 0) return null;
+            const mvp = [...list].sort(
+              (a, b) => b.revives * 3 + b.cluesFound - (a.revives * 3 + a.cluesFound)
+            )[0];
+            const scared = [...list].sort((a, b) => {
+              const avgA = a.sanitySamples > 0 ? a.sanitySum / a.sanitySamples : 100;
+              const avgB = b.sanitySamples > 0 ? b.sanitySum / b.sanitySamples : 100;
+              return avgA - avgB;
+            })[0];
+            const scaredAvg =
+              scared.sanitySamples > 0
+                ? Math.round(scared.sanitySum / scared.sanitySamples)
+                : 100;
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#24201c]">
+                <div className="bg-[#171412] border border-[#2c251f] px-4 py-3">
+                  <p className="text-[10px] tracking-[0.16em] text-[#f59e0b]">MVP SURVIVOR</p>
+                  <p className="text-sm font-medium text-[#f5f0e6] mt-0.5">{mvp.name}</p>
+                  <p className="text-[11px] text-[#8f877d] font-mono-code">
+                    {mvp.revives} revives · {mvp.cluesFound} clues
+                  </p>
+                </div>
+                <div className="bg-[#171412] border border-[#2c251f] px-4 py-3">
+                  <p className="text-[10px] tracking-[0.16em] text-[#ef4444]">MOST SCARED</p>
+                  <p className="text-sm font-medium text-[#f5f0e6] mt-0.5">{scared.name}</p>
+                  <p className="text-[11px] text-[#8f877d] font-mono-code">
+                    {scaredAvg}% avg sanity
+                  </p>
+                </div>
+                <div className="bg-[#171412] border border-[#2c251f] px-4 py-3">
+                  <p className="text-[10px] tracking-[0.16em] text-[#38bdf8]">RUN SEED</p>
+                  <p className="text-sm font-mono-code text-[#f5f0e6] mt-0.5">
+                    #{progress.runSeed}
+                  </p>
+                  <p className="text-[11px] text-[#8f877d]">
+                    Shuffled relics &amp; offerings
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"

@@ -56,7 +56,24 @@ export interface RemotePlayerState {
   isCrouching: boolean;
   isHiding: boolean;
   alive: boolean;
+  isDowned?: boolean;
+  downedTimeLeft?: number;
+  isSpirit?: boolean;
+  isPossessed?: boolean;
+  radioActive?: boolean;
+  gaseraOn?: boolean;
+  batteryLevel?: number;
   lastUpdated: number;
+}
+
+export interface PlayerRunStat {
+  id: string;
+  name: string;
+  revives: number;
+  cluesFound: number;
+  sanitySum: number;
+  sanitySamples: number;
+  timesDowned: number;
 }
 
 export interface PingMarker {
@@ -183,6 +200,9 @@ export interface WorldProgressState {
   totalPlayers: number;
   endingTriggered: EndingId | null;
   startedAt: number;
+  runSeed: number;
+  polaroidFound: boolean;
+  playerStats: Record<string, PlayerRunStat>;
 }
 
 export interface HudSnapshot {
@@ -217,6 +237,23 @@ export interface HudSnapshot {
   generatorHoldProgress?: number;
   brazierHoldProgress?: number;
   activeSealsCount?: number;
+  // v3.0 Systems
+  batteryLevel?: number; // 0..100
+  batteriesHeld?: number;
+  hasGasera?: boolean;
+  gaseraOn?: boolean;
+  hasPolaroid?: boolean;
+  polaroidFilm?: number;
+  polaroidFlashAlpha?: number;
+  radioActive?: boolean;
+  radioBattery?: number; // 0..100
+  voiceEnabled?: boolean;
+  isSpirit?: boolean;
+  spiritCooldown?: number; // 0..20s
+  downedTimeLeft?: number; // 0..45s
+  isPossessed?: boolean;
+  weatherIntensity?: number; // 0..1
+  creakAlert?: boolean;
   screenMarkers: ScreenMarker[];
 }
 
@@ -265,6 +302,10 @@ export type NetMessage =
   | { type: 'player_revived'; targetPlayerId: string; reviverName: string }
   | { type: 'coop_hold_state'; playerId: string; station: CoopHoldStation | null }
   | { type: 'isolation_update'; isolatedPlayerIds: string[] }
+  | { type: 'spirit_ping'; x: number; y: number; z: number; playerName: string }
+  | { type: 'player_stat_delta'; playerId: string; playerName: string; revives?: number; cluesFound?: number; sanitySample?: number; timesDowned?: number }
+  | { type: 'mimic_call'; x: number; y: number; z: number; line: string }
+  | { type: 'player_spirit'; playerId: string; playerName: string }
   | { type: 'trigger_ending'; endingId: EndingId; sacrificeName?: string };
 
 export type WorldActionPayload =
@@ -294,6 +335,7 @@ export type WorldActionPayload =
   | { kind: 'flip_back_gate_switch'; switchId: string; playerName: string }
   | { kind: 'collect_incense'; incenseId: string; playerName: string }
   | { kind: 'collect_sampaguita'; id: string; playerName: string }
+  | { kind: 'collect_polaroid'; playerName: string }
   | { kind: 'read_diary'; id: string }
   | { kind: 'enter_maze'; playerName: string }
   | { kind: 'enter_balete'; playerName: string }

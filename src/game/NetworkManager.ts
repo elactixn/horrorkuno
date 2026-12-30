@@ -1,4 +1,4 @@
-import Peer, { type DataConnection } from 'peerjs';
+import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
 import type {
   CoopHoldStation,
   EndingId,
@@ -48,6 +48,10 @@ export interface NetworkCallbacks {
   onLocalRevived: (reviverName: string) => void;
   onCoopHoldChanged?: (playerId: string, station: CoopHoldStation | null) => void;
   onIsolationUpdate?: (isolatedPlayerIds: string[]) => void;
+  onSpiritPingReceived?: (x: number, y: number, z: number, playerName: string) => void;
+  onMimicCallReceived?: (x: number, y: number, z: number, line: string) => void;
+  onRemoteVoiceStream?: (peerId: string, stream: MediaStream) => void;
+  onRemoteVoiceEnded?: (peerId: string) => void;
   onEndingTriggered: (endingId: EndingId, sacrificeName?: string) => void;
 }
 
@@ -59,6 +63,9 @@ export class NetworkManager {
   private peer: Peer | null = null;
   private hostConn: DataConnection | null = null;
   private clientConns: Map<string, DataConnection> = new Map();
+  private mediaConns: Map<string, MediaConnection> = new Map();
+  private localStream: MediaStream | null = null;
+  public voiceEnabled = false;
 
   public mode: 'solo' | 'host' | 'client' = 'solo';
   public localPlayerId = 'solo-local';
@@ -82,7 +89,7 @@ export class NetworkManager {
     this.mode = 'solo';
     this.localPlayerId = 'solo-local';
     this.localPlayerName = playerName.trim() || 'Survivor';
-    this.roomCode = 'SOLO';
+    this.roomCode = '';
     this.maxPlayers = 1;
     this.players = [
       {
@@ -96,7 +103,7 @@ export class NetworkManager {
     ];
     this.progress = createInitialProgress(1);
     this.gameStarted = true;
-    this.callbacks.onLobbyChanged(this.players, 1, 'SOLO');
+    this.callbacks.onLobbyChanged(this.players, 1, '');
     this.callbacks.onGameStart(this.progress);
     this.callbacks.onDialogueEvent(getPrologueIntroSubtitle());
   }
@@ -142,6 +149,10 @@ export class NetworkManager {
 
       peer.on('connection', (conn) => {
         this.handleIncomingClient(conn);
+      });
+
+      peer.on('call', (call) => {
+        this.handleIncomingVoiceCall(call);
       });
 
       peer.on('error', (err) => {
@@ -392,6 +403,24 @@ export class NetworkManager {
         this.broadcastToClients(msg, senderId);
         break;
       }
+
+      case 'spirit_ping': {
+        this.callbacks.onSpiritPingReceived?.(msg.x, msg.y, msg.z, msg.playerName);
+        this.broadcastToClients(msg, senderId);
+        break;
+      }
+
+      case 'player_spirit': {
+        this.broadcastToClients(msg, senderId);
+        break;
+      }
+
+      case 'player_stat_delta': {
+        this.applyStatDelta(msg);
+        this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+        this.callbacks.onWorldSync(this.progress);
+        break;
+      }
     }
   }
 
@@ -450,6 +479,14 @@ export class NetworkManager {
       case 'isolation_update':
         this.progress = { ...this.progress, isolatedPlayerIds: msg.isolatedPlayerIds };
         this.callbacks.onIsolationUpdate?.(msg.isolatedPlayerIds);
+        break;
+
+      case 'spirit_ping':
+        this.callbacks.onSpiritPingReceived?.(msg.x, msg.y, msg.z, msg.playerName);
+        break;
+
+      case 'mimic_call':
+        this.callbacks.onMimicCallReceived?.(msg.x, msg.y, msg.z, msg.line);
         break;
 
       case 'trigger_ending':
@@ -586,6 +623,142 @@ export class NetworkManager {
     if (this.mode === 'host') {
       this.broadcastToClients({ type: 'isolation_update', isolatedPlayerIds });
     }
+  }
+
+  public sendSpiritPing(x: number, y: number, z: number): void {
+    const msg: NetMessage = { type: 'spirit_ping', x, y, z, playerName: this.localPlayerName };
+    this.callbacks.onSpiritPingReceived?.(x, y, z, this.localPlayerName);
+    if (this.mode === 'host') {
+      this.broadcastToClients(msg);
+    } else if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send(msg);
+    }
+  }
+
+  public broadcastMimicCall(x: number, y: number, z: number, line: string): void {
+    if (this.mode === 'client') return;
+    this.callbacks.onMimicCallReceived?.(x, y, z, line);
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'mimic_call', x, y, z, line });
+    }
+  }
+
+  public sendStatDelta(delta: {
+    revives?: number;
+    cluesFound?: number;
+    sanitySample?: number;
+    timesDowned?: number;
+  }): void {
+    const msg: NetMessage = {
+      type: 'player_stat_delta',
+      playerId: this.localPlayerId,
+      playerName: this.localPlayerName,
+      ...delta,
+    };
+    if (this.mode === 'solo' || this.mode === 'host') {
+      this.applyStatDelta(msg);
+      if (this.mode === 'host') {
+        this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+      }
+      this.callbacks.onWorldSync(this.progress);
+    } else if (this.hostConn?.open) {
+      this.hostConn.send(msg);
+    }
+  }
+
+  private applyStatDelta(msg: {
+    playerId: string;
+    playerName: string;
+    revives?: number;
+    cluesFound?: number;
+    sanitySample?: number;
+    timesDowned?: number;
+  }): void {
+    const existing = this.progress.playerStats[msg.playerId] ?? {
+      id: msg.playerId,
+      name: msg.playerName,
+      revives: 0,
+      cluesFound: 0,
+      sanitySum: 0,
+      sanitySamples: 0,
+      timesDowned: 0,
+    };
+    this.progress = {
+      ...this.progress,
+      playerStats: {
+        ...this.progress.playerStats,
+        [msg.playerId]: {
+          ...existing,
+          name: msg.playerName,
+          revives: existing.revives + (msg.revives ?? 0),
+          cluesFound: existing.cluesFound + (msg.cluesFound ?? 0),
+          sanitySum: existing.sanitySum + (msg.sanitySample ?? 0),
+          sanitySamples: existing.sanitySamples + (msg.sanitySample !== undefined ? 1 : 0),
+          timesDowned: existing.timesDowned + (msg.timesDowned ?? 0),
+        },
+      },
+    };
+  }
+
+  public async toggleVoiceChat(): Promise<boolean> {
+    if (this.voiceEnabled) {
+      this.disableVoiceChat();
+      return false;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || this.mode === 'solo' || !this.peer) {
+      return false;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      this.localStream = stream;
+      this.voiceEnabled = true;
+      // Call all known teammates in the peer mesh
+      this.players.forEach((p) => {
+        if (p.id !== this.localPlayerId && this.peer && !this.mediaConns.has(p.id)) {
+          const call = this.peer.call(p.id, stream);
+          this.wireMediaConn(call);
+        }
+      });
+      return true;
+    } catch {
+      this.voiceEnabled = false;
+      return false;
+    }
+  }
+
+  public disableVoiceChat(): void {
+    this.voiceEnabled = false;
+    this.localStream?.getTracks().forEach((t) => t.stop());
+    this.localStream = null;
+    this.mediaConns.forEach((mc, id) => {
+      try {
+        mc.close();
+      } catch {
+        // ignore
+      }
+      this.callbacks.onRemoteVoiceEnded?.(id);
+    });
+    this.mediaConns.clear();
+  }
+
+  private handleIncomingVoiceCall(call: MediaConnection): void {
+    if (this.localStream) {
+      call.answer(this.localStream);
+    } else {
+      call.answer();
+    }
+    this.wireMediaConn(call);
+  }
+
+  private wireMediaConn(call: MediaConnection): void {
+    this.mediaConns.set(call.peer, call);
+    call.on('stream', (remoteStream) => {
+      this.callbacks.onRemoteVoiceStream?.(call.peer, remoteStream);
+    });
+    call.on('close', () => {
+      this.mediaConns.delete(call.peer);
+      this.callbacks.onRemoteVoiceEnded?.(call.peer);
+    });
   }
 
   public sendPickupDelta(id: string, action: WorldActionPayload): void {
@@ -725,6 +898,7 @@ export class NetworkManager {
   }
 
   public disconnect(): void {
+    this.disableVoiceChat();
     this.clientConns.forEach((c) => {
       try {
         c.close();

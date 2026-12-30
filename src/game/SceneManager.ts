@@ -18,6 +18,7 @@ import { buildRobloxFilipinoAvatar, type RobloxAvatarRig } from './PlayerAvatar'
 import { AudioEngine } from './AudioEngine';
 import { createProceduralTextures, disposeTextures, type GameTextureSet } from './ProceduralTextures';
 import { FolkloreEntity } from './Entities';
+import { createSeededRng } from './StoryState';
 
 type FloorLevel = 'exterior' | 'ground' | 'upper' | 'basement';
 
@@ -67,7 +68,10 @@ interface InteractableNode {
     | 'pressure_plate'
     | 'basement_grate'
     | 'extra_part'
-    | 'decoy_relic';
+    | 'decoy_relic'
+    | 'battery'
+    | 'gasera'
+    | 'polaroid';
   floor: FloorLevel;
   label: string;
   subtext: string;
@@ -111,6 +115,9 @@ export interface SceneManagerCallbacks {
   onFogTimerTick: (secondsLeft: number) => void;
   onCoopHoldChanged?: (station: CoopHoldStation | null) => void;
   onIsolationChanged?: (isolatedPlayerIds: string[]) => void;
+  onSpiritPingCreated?: (x: number, y: number, z: number) => void;
+  onMimicCallTriggered?: (x: number, y: number, z: number, line: string) => void;
+  onStatDelta?: (delta: { revives?: number; cluesFound?: number; sanitySample?: number; timesDowned?: number }) => void;
   onSanityCollapsed: () => void;
   onPauseRequested: () => void;
 }
@@ -131,11 +138,11 @@ const _dummyEuler = new THREE.Euler();
 const _flashDir = new THREE.Vector3(0, 0, -1);
 const _flashQuat = new THREE.Quaternion();
 const _entityLookTarget = new THREE.Vector3();
-const _nightFogColor = new THREE.Color(0x0f1624);
+const _nightFogColor = new THREE.Color(0x0e1420);
 const _houseFogColor = new THREE.Color(0x1a140e);
 const _blackoutFogColor = new THREE.Color(0x200b0f);
 const _dawnFogColor = new THREE.Color(0x3a2a1d);
-const _targetFogColor = new THREE.Color(0x0f1624);
+const _targetFogColor = new THREE.Color(0x0e1420);
 const _nightHemiSky = new THREE.Color(0x1b263b);
 const _dawnHemiSky = new THREE.Color(0xd99b52);
 const _nightMoon = new THREE.Color(0x6b88b0);
@@ -164,14 +171,26 @@ function makeGlowHalo(color: number, size = 0.42): THREE.Mesh {
   const mat = new THREE.MeshBasicMaterial({
     color,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.16,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
   });
-  const m = new THREE.Mesh(new THREE.RingGeometry(size * 0.35, size, 12), mat);
+  const m = new THREE.Mesh(new THREE.RingGeometry(size * 0.4, size, 16), mat);
   m.rotation.x = -Math.PI / 2;
   return m;
+}
+
+/**
+ * Snap an object's bounding-box bottom flush onto a target surface Y coordinate.
+ */
+function groundToSurface(obj: THREE.Object3D, surfaceY: number): void {
+  obj.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(obj);
+  if (!box.isEmpty() && Number.isFinite(box.min.y)) {
+    obj.position.y += surfaceY - box.min.y;
+    obj.updateMatrixWorld(true);
+  }
 }
 
 export class SceneManager {
@@ -285,6 +304,35 @@ export class SceneManager {
   private sealMeshes: Record<string, THREE.Mesh> = {};
   private brazierCircleMesh: THREE.Mesh | null = null;
 
+  // v3.0 Next-Gen Horror Expansion state
+  private batteryLevel = 100;
+  private batteriesHeld = 1;
+  private hasGasera = false;
+  private gaseraOn = false;
+  private hasPolaroid = false;
+  private polaroidFilm = 3;
+  private polaroidFlashAlpha = 0;
+  private oracionClueMeshes: THREE.Mesh[] = [];
+  private oracionRevealTimer = 0;
+  private radioActive = false;
+  private radioBattery = 100;
+  private isSpirit = false;
+  private spiritCooldown = 0;
+  private downedTimeLeft = 45;
+  private isPossessed = false;
+  private possessionTimer = 0;
+  private weatherIntensity = 0.25;
+  private lightningTimer = 18;
+  private lightningFlash = 0;
+  private creakAlertTimer = 0;
+  private creakCooldown = 0;
+  private floorHazards: { x: number; z: number; floor: FloorLevel; r: number; isGlass: boolean }[] = [];
+  private directorCalmTimer = 0;
+  private directorCooldown = 35;
+  private mimicCallTimer = 68;
+  private lastStatSampleAt = 0;
+  private spiritBeaconMeshes: { mesh: THREE.Mesh; timer: number }[] = [];
+
   // Player flashlight
   private flashlight: THREE.SpotLight;
   private flashlightTarget: THREE.Object3D;
@@ -297,7 +345,7 @@ export class SceneManager {
   private tallGrassZones: { x: number; z: number; r: number }[] = [];
 
   private sariShutterMesh!: THREE.Mesh;
-  private archwayChainMesh!: THREE.Mesh;
+  private archwayChainMesh!: THREE.Object3D;
   private outpostDoorPivot!: THREE.Group;
   private outpostDoorScareDone = false;
   private chapelCandleFlames: THREE.Mesh[] = [];
@@ -317,7 +365,7 @@ export class SceneManager {
   private rockingChairTriggered = false;
   private rockingChairAmp = 0;
   private mothPoints!: THREE.Points;
-  private rainPoints!: THREE.Points;
+  private rainLines!: THREE.LineSegments;
   private sporePoints!: THREE.Points;
   private radioPos = new THREE.Vector3(-6.2, 0.8, 49.7);
 
@@ -367,7 +415,7 @@ export class SceneManager {
       container.clientHeight || window.innerHeight
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -376,7 +424,7 @@ export class SceneManager {
 
     this.scene = new THREE.Scene();
     this.scene.background = _nightFogColor.clone();
-    this.scene.fog = new THREE.FogExp2(0x0f1624, 0.036);
+    this.scene.fog = new THREE.FogExp2(0x0e1420, 0.036);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -482,7 +530,7 @@ export class SceneManager {
       return l;
     };
 
-    this.waitingShedLight = mk(0xff9c47, 4.6, 20, -4.5, 4.4, 48.0);
+    this.waitingShedLight = mk(0xffa24d, 5.2, 22, -2.85, 4.55, 48.0);
     this.plazaLight = mk(0xff9c47, 1.4, 24, 0, 4.6, 29.0);
     this.outpostLight = mk(0xff9c47, 2.6, 12, 12.2, 2.6, 33.5);
     this.chapelLight = mk(0xff8c24, 2.5, 13, -14.8, 2.1, 29.0);
@@ -528,6 +576,57 @@ export class SceneManager {
   }
 
   private buildWorld(): void {
+    // Dark brooding Philippine night sky dome (#070a12 zenith -> #111827 horizon) + subtle stars
+    const skyGeo = new THREE.SphereGeometry(132, 24, 16);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(0x070a12) },
+        horizonColor: { value: new THREE.Color(0x111827) },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        varying vec3 vWorldPos;
+        void main() {
+          float h = clamp(normalize(vWorldPos).y * 1.4, 0.0, 1.0);
+          vec3 col = mix(horizonColor, topColor, pow(h, 0.72));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.scene.add(skyDome);
+
+    // Subtle dialed-back distant stars (no bright snowy dots!)
+    const starCount = 140;
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.42;
+      const r = 122;
+      starPos[i * 3] = Math.sin(phi) * Math.cos(theta) * r;
+      starPos[i * 3 + 1] = Math.cos(phi) * r;
+      starPos[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * r;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const stars = new THREE.Points(
+      starGeo,
+      new THREE.PointsMaterial({ color: 0x94a3b8, size: 0.34, transparent: true, opacity: 0.32, fog: false, depthWrite: false })
+    );
+    this.scene.add(stars);
+
     // Extended provincial ground plane with damp soil & subtle bump relief
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(260, 260),
@@ -572,6 +671,14 @@ export class SceneManager {
    * Zero-PointLight volumetric additive light shafts + drifting low ground mist sheets.
    */
   private buildVolumetricLightShaftsAndMist(): void {
+    // Crisp unshadowed SpotLight on the road side of the Waiting Shed streetlamp for ground pool
+    const shedSpot = new THREE.SpotLight(0xffa955, 16, 18, Math.PI / 4.2, 0.78, 1.35);
+    shedSpot.position.set(-2.75, 4.9, 48.0);
+    shedSpot.target.position.set(-2.1, 0, 48.0);
+    shedSpot.castShadow = false;
+    this.scene.add(shedSpot, shedSpot.target);
+
+    // Soft radial/vertical fading ShaderMaterial halo (zero hard cone edges, alpha -> 0 at sides & bottom!)
     const addShaft = (
       color: number,
       x: number,
@@ -583,14 +690,41 @@ export class SceneManager {
       rotX = 0,
       rotZ = 0
     ) => {
-      const geo = new THREE.ConeGeometry(radius, height, 14, 1, true);
-      const mat = new THREE.MeshBasicMaterial({
-        color,
+      const geo = new THREE.ConeGeometry(radius, height, 24, 1, true);
+      const mat = new THREE.ShaderMaterial({
         transparent: true,
-        opacity,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
+        uniforms: {
+          uColor: { value: new THREE.Color(color) },
+          uOpacity: { value: opacity },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vNormalView = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPos.xyz);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewDir;
+          void main() {
+            float vFade = smoothstep(0.0, 0.62, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+            float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.2);
+            float alpha = vFade * fresnel * uOpacity;
+            gl_FragColor = vec4(uColor, alpha);
+          }
+        `,
       });
       const cone = new THREE.Mesh(geo, mat);
       cone.position.set(x, y, z);
@@ -598,18 +732,18 @@ export class SceneManager {
       this.scene.add(cone);
     };
 
-    // Streetlamp amber volumetric cones
-    addShaft(0xffa44c, -4.5, 2.2, 48.0, 2.8, 4.4, 0.045);
-    addShaft(0xffa44c, 0, 2.3, 29.0, 3.2, 4.6, 0.04);
-    addShaft(0xffa44c, 12.2, 1.4, 33.5, 1.9, 2.8, 0.04);
+    // Streetlamp soft amber halos (Waiting Shed halo sits cleanly over the road, outside roof overhang!)
+    addShaft(0xffa955, -2.75, 2.45, 48.0, 2.6, 4.9, 0.14);
+    addShaft(0xffa44c, 0, 2.3, 29.0, 3.0, 4.6, 0.11);
+    addShaft(0xffa44c, 12.2, 1.4, 33.5, 1.8, 2.8, 0.11);
     // Old Chapel stained-glass crimson light shaft
-    addShaft(0xb91c1c, -14.8, 1.9, 29.0, 2.4, 3.8, 0.055, 0, 0.25);
+    addShaft(0xb91c1c, -14.8, 1.9, 29.0, 2.4, 3.8, 0.13, 0, 0.25);
     // Bahay na Bato 2nd floor red capiz window shafts angled outward
     [-6.5, -2.5, 2.5, 6.5].forEach((wx) => {
-      addShaft(0x9e1c1c, wx, 4.3, 15.2, 1.35, 3.6, 0.048, 0.65, 0);
+      addShaft(0x9e1c1c, wx, 4.3, 15.2, 1.35, 3.6, 0.11, 0.65, 0);
     });
-    // Giant Balete clearing golden brazier shaft
-    addShaft(0xffa838, 0, 3.0, -64.5, 3.4, 6.0, 0.032, Math.PI, 0);
+    // Giant Balete clearing golden brazier halo
+    addShaft(0xffa838, 0, 3.0, -64.5, 3.4, 6.0, 0.08, Math.PI, 0);
 
     // Drifting ground mist sheets hugging the road, plaza, courtyard & bamboo grove
     const mistCanvas = document.createElement('canvas');
@@ -838,6 +972,134 @@ export class SceneManager {
     circle.position.set(0, 0.06, -64.5);
     this.brazierCircleMesh = circle;
     this.scene.add(circle);
+
+    // 8. v3.0 Spare D-Cell Batteries, Brass Gasera Lamp, 1984 Polaroid Camera
+    const batMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.45, metalness: 0.55 });
+    const batCapMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.35, metalness: 0.85 });
+    const batterySpots: { id: string; floor: FloorLevel; pos: [number, number, number]; surfaceY?: number }[] = [
+      { id: 'bat_shed', floor: 'exterior', pos: [-6.72, 0.52, 48.65], surfaceY: 0.52 },
+      { id: 'bat_outpost', floor: 'exterior', pos: [12.9, 0.88, 34.4], surfaceY: 0.88 },
+      { id: 'bat_chapel', floor: 'exterior', pos: [-11.8, 0.55, 31.3], surfaceY: 0.55 },
+      { id: 'bat_sala', floor: 'ground', pos: [-7.2, 0.94, 5.2] },
+      { id: 'bat_study', floor: 'upper', pos: [-8.6, 5.1, -6.8] },
+      { id: 'bat_maze', floor: 'exterior', pos: [-5.8, 0.04, -42.0], surfaceY: 0.02 },
+    ];
+    batterySpots.forEach((b) => {
+      const g = new THREE.Group();
+      g.position.set(...b.pos);
+      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.16, 10), batMat);
+      cyl.rotation.z = Math.PI / 2;
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.03, 8), batCapMat);
+      cap.rotation.z = Math.PI / 2;
+      cap.position.x = 0.09;
+      g.add(cyl, cap, makeGlowHalo(0xf59e0b, 0.24));
+      if (b.surfaceY !== undefined) groundToSurface(g, b.surfaceY);
+      this.scene.add(g);
+      this.interactables.push({
+        id: b.id,
+        kind: 'battery',
+        floor: b.floor,
+        label: 'D-Cell Battery',
+        subtext: 'Press [R] to reload flashlight',
+        position: new THREE.Vector3(...b.pos),
+        radius: 2.2,
+        mesh: g,
+      });
+    });
+
+    // Brass Gasera (Kerosene Lamp) on Waiting Shed / Plaza table
+    const gaseraGroup = new THREE.Group();
+    gaseraGroup.position.set(11.4, 0.94, 32.8);
+    const gBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.16, 10), new THREE.MeshStandardMaterial({ color: 0xb0843c, roughness: 0.4, metalness: 0.78 }));
+    const gGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.18, 10), new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.65 }));
+    gGlass.position.y = 0.17;
+    gaseraGroup.add(gBase, gGlass, makeGlowHalo(0xff9933, 0.42));
+    this.scene.add(gaseraGroup);
+    this.interactables.push({
+      id: 'pickup_gasera',
+      kind: 'gasera',
+      floor: 'exterior',
+      label: 'Brass Gasera (Kerosene Lamp)',
+      subtext: 'Press [G] to toggle wide warm glow — attracts monsters',
+      position: new THREE.Vector3(11.4, 0.94, 32.8),
+      radius: 2.4,
+      mesh: gaseraGroup,
+    });
+
+    // 1984 Polaroid Camera in Bahay na Bato Upper Study
+    const polGroup = new THREE.Group();
+    polGroup.position.set(-7.6, 5.1, -6.2);
+    const polBody = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.22), new THREE.MeshStandardMaterial({ color: 0x1e1d1c, roughness: 0.55, metalness: 0.35 }));
+    const polLens = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.06, 10), new THREE.MeshStandardMaterial({ color: 0x60a5fa, roughness: 0.15, metalness: 0.9 }));
+    polLens.rotation.x = Math.PI / 2;
+    polLens.position.z = 0.12;
+    polGroup.add(polBody, polLens, makeGlowHalo(0xe2e8f0, 0.32));
+    this.scene.add(polGroup);
+    this.interactables.push({
+      id: 'pickup_polaroid',
+      kind: 'polaroid',
+      floor: 'upper',
+      label: '1984 Polaroid Camera (3 Film)',
+      subtext: 'Press [P] to flash — stuns Elena 2.5s & reveals hidden chalk',
+      position: new THREE.Vector3(-7.6, 5.1, -6.2),
+      radius: 2.4,
+      mesh: polGroup,
+    });
+
+    // Hidden chalk oracion clue planes (only visible briefly after Polaroid flash!)
+    const chalkMat = new THREE.MeshBasicMaterial({ color: 0xcbe8ff, transparent: true, opacity: 0.85, depthWrite: false });
+    const chalkSpots: [number, number, number, number][] = [
+      [-10.2, 5.5, -5.8, Math.PI / 2], // Study wall "1924" hint
+      [0.0, 2.0, -13.1, 0], // Ground rear wall warning
+      [0.0, -0.3, -10.8, 0], // Basement wall arrow
+    ];
+    chalkSpots.forEach(([x, y, z, ry]) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.8), chalkMat.clone());
+      m.position.set(x, y, z);
+      m.rotation.y = ry;
+      m.visible = false;
+      this.oracionClueMeshes.push(m);
+      this.scene.add(m);
+    });
+
+    // 9. Creaky Floorboard & Shattered Glass Noise Hazards inside Bahay na Bato
+    this.floorHazards = [
+      { x: -1.8, z: 6.2, floor: 'ground', r: 1.5, isGlass: false },
+      { x: 5.4, z: 2.4, floor: 'ground', r: 1.4, isGlass: true },
+      { x: -6.2, z: -2.2, floor: 'ground', r: 1.5, isGlass: false },
+      { x: -3.5, z: -3.0, floor: 'upper', r: 1.45, isGlass: true },
+      { x: 4.8, z: -5.4, floor: 'upper', r: 1.5, isGlass: false },
+    ];
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x93c5fd, roughness: 0.12, metalness: 0.85, transparent: true, opacity: 0.52 });
+    const boardMat = new THREE.MeshStandardMaterial({ color: 0x5c422c, roughness: 0.92 });
+    this.floorHazards.forEach((h) => {
+      const hy = h.floor === 'upper' ? 4.23 : 0.09;
+      if (h.isGlass) {
+        for (let i = 0; i < 6; i++) {
+          const shard = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.02, 3), glassMat);
+          shard.position.set(h.x + (Math.random() - 0.5) * 1.4, hy, h.z + (Math.random() - 0.5) * 1.4);
+          shard.rotation.y = Math.random() * Math.PI * 2;
+          this.scene.add(shard);
+        }
+      } else {
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.03, 0.36), boardMat);
+        plank.position.set(h.x, hy, h.z);
+        plank.rotation.z = 0.035;
+        this.scene.add(plank);
+      }
+    });
+
+    // Pre-allocated subtle Spirit Chime beacon pool (zero runtime scene.add!)
+    const spiritGeo = new THREE.SphereGeometry(0.26, 12, 12);
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(
+        spiritGeo,
+        new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false })
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.spiritBeaconMeshes.push({ mesh: m, timer: 0 });
+    }
   }
 
   /**
@@ -1015,7 +1277,6 @@ export class SceneManager {
   private buildZone1BridgeAndShed(): void {
     const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.narraWood, bumpMap: this.textures.narraWoodBump, bumpScale: 0.04, color: 0x3d2f24, roughness: 0.9 });
     const yeroMat = new THREE.MeshStandardMaterial({ map: this.textures.rustedIron, roughnessMap: this.textures.rustedIronRough, roughness: 0.85, metalness: 0.52 });
-    const cogonMat = new THREE.MeshStandardMaterial({ map: this.textures.cogonThatch, bumpMap: this.textures.cogonThatchBump, bumpScale: 0.07, roughness: 0.96, metalness: 0.02 });
     const stoneMat = new THREE.MeshStandardMaterial({ map: this.textures.adobeStone, bumpMap: this.textures.adobeStoneBump, bumpScale: 0.05, roughness: 0.9 });
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.55, metalness: 0.82 });
 
@@ -1036,63 +1297,165 @@ export class SceneManager {
     rope.position.set(0, 1.1, 55.2);
     this.scene.add(rope);
 
-    // Waiting Shed (-5.8, 0, 49.0) + flickering streetlamp + 1980s Radio
+    // Waiting Shed (-6.2, 0, 49.0) — slanted corrugated tin roof, 4 wooden posts, curb, slat bench, vintage sign, hanging lantern
     const waitGroup = new THREE.Group();
-    waitGroup.position.set(-5.8, 0, 49.0);
-    const wBack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.5, 3.8), stoneMat);
-    wBack.position.set(-1.1, 1.25, 0);
-    const wBench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.52, 3.2), woodMat);
-    wBench.position.set(-0.58, 0.26, 0);
-    const wRoof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 4.2), cogonMat);
-    wRoof.position.set(0, 2.58, 0);
-    wRoof.rotation.z = -0.12;
-    [-1.6, 1.6].forEach((pz) => {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 2.5, 6), woodMat);
-      col.position.set(0.95, 1.25, pz);
+    waitGroup.position.set(-6.2, 0, 49.0);
+    // Concrete curb pad
+    const wCurb = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 4.1), stoneMat);
+    wCurb.position.set(0, 0.06, 0);
+    wCurb.receiveShadow = true;
+    // Flaking concrete half-back wall
+    const wBack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.55, 3.8), stoneMat);
+    wBack.position.set(-1.12, 1.28, 0);
+    wBack.castShadow = !this.isSoftwareGl;
+    wBack.receiveShadow = true;
+    // 4 Wooden support posts
+    [
+      [-1.0, -1.75],
+      [-1.0, 1.75],
+      [1.0, -1.75],
+      [1.0, 1.75],
+    ].forEach(([px, pz]) => {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 2.6, 8), woodMat);
+      col.position.set(px, 1.3, pz);
+      col.castShadow = !this.isSoftwareGl;
       waitGroup.add(col);
     });
-    // Flickering 1980s AM radio
+    // Wooden slat bench (top exactly at y = 0.52)
+    const wBenchLegL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.44, 0.14), woodMat);
+    wBenchLegL.position.set(-0.56, 0.22, -1.25);
+    const wBenchLegR = wBenchLegL.clone();
+    wBenchLegR.position.z = 1.25;
+    for (let s = 0; s < 3; s++) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 3.25), woodMat);
+      slat.position.set(-0.76 + s * 0.2, 0.49, 0);
+      slat.receiveShadow = true;
+      waitGroup.add(slat);
+    }
+    // Slanted corrugated tin roof (yeroMat) with fascia trim
+    const wRoof = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.1, 4.35), yeroMat);
+    wRoof.position.set(0.05, 2.62, 0);
+    wRoof.rotation.z = -0.14;
+    wRoof.castShadow = !this.isSoftwareGl;
+    wRoof.receiveShadow = true;
+    // Corrugation ribs across the tin roof
+    for (let r = -1.9; r <= 1.9; r += 0.38) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(2.82, 0.03, 0.06), yeroMat);
+      rib.position.set(0.05, 2.68, r);
+      rib.rotation.z = -0.14;
+      waitGroup.add(rib);
+    }
+    // Vintage green/yellow 1980s "WAITING SHED" sign mounted on front eaves facing the road
+    const shedSignMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.75, 0.52),
+      new THREE.MeshStandardMaterial({ map: this.textures.shedSign, roughness: 0.72, metalness: 0.18 })
+    );
+    shedSignMesh.rotation.y = Math.PI / 2;
+    shedSignMesh.position.set(1.48, 2.38, 0);
+    // Hanging rusted lantern inside eaves
+    const lanChain = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.38, 6), ironMat);
+    lanChain.position.set(0.42, 2.38, 0.9);
+    const lanCap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.1, 8), yeroMat);
+    lanCap.position.set(0.42, 2.18, 0.9);
+    const lanGlass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.075, 0.065, 0.16, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffb85c, emissive: 0xff8c2b, emissiveIntensity: 0.9, roughness: 0.3 })
+    );
+    lanGlass.position.set(0.42, 2.08, 0.9);
+    // Flickering 1980s AM radio grounded flush on bench corner (top at y = 0.52)
     const radioBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.2, 0.34),
+      new THREE.BoxGeometry(0.22, 0.18, 0.32),
       new THREE.MeshStandardMaterial({ color: 0x3a2a1a, roughness: 0.65, metalness: 0.2 })
     );
-    radioBox.position.set(-0.4, 0.62, 0.7);
+    radioBox.position.set(-0.56, 0.61, 1.15);
     const radioDial = new THREE.Mesh(
-      new THREE.BoxGeometry(0.02, 0.06, 0.16),
-      new THREE.MeshStandardMaterial({ color: 0xffc86b, emissive: 0xd97706, emissiveIntensity: 0.9 })
+      new THREE.BoxGeometry(0.02, 0.055, 0.15),
+      new THREE.MeshStandardMaterial({ color: 0xffc86b, emissive: 0xd97706, emissiveIntensity: 0.85 })
     );
-    radioDial.position.set(-0.27, 0.64, 0.7);
-    waitGroup.add(wBack, wBench, wRoof, radioBox, radioDial);
+    radioDial.position.set(-0.44, 0.63, 1.15);
+    waitGroup.add(wCurb, wBack, wBenchLegL, wBenchLegR, wRoof, shedSignMesh, lanChain, lanCap, lanGlass, radioBox, radioDial);
     this.scene.add(waitGroup);
-    this.addCollider('wait_back', 'exterior', -6.9, 49.0, 0.4, 3.8);
+    this.addCollider('wait_back', 'exterior', -7.3, 49.0, 0.4, 3.8);
 
-    // Streetlamp Pole
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.2, 8), woodMat);
-    pole.position.set(-4.5, 2.6, 48.0);
+    // Streetlamp Pole positioned cleanly outside the Waiting Shed roof overhang with curved gooseneck arm over the road
+    const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.13, 5.2, 8), woodMat);
+    lampPole.position.set(-3.55, 2.6, 48.0);
+    lampPole.castShadow = !this.isSoftwareGl;
+    const lampArm = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.07, 0.07), ironMat);
+    lampArm.position.set(-3.12, 5.1, 48.0);
+    const lampHood = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.16, 10), yeroMat);
+    lampHood.position.set(-2.75, 5.0, 48.0);
     const bulb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11, 8, 8),
-      new THREE.MeshStandardMaterial({ color: 0xffd28a, emissive: 0xff9d2e, emissiveIntensity: 1.5 })
+      new THREE.SphereGeometry(0.095, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0xffe2a8, emissive: 0xff9d2e, emissiveIntensity: 1.8 })
     );
-    bulb.position.set(-4.5, 4.9, 48.0);
-    this.scene.add(pole, bulb);
+    bulb.position.set(-2.75, 4.9, 48.0);
+    this.scene.add(lampPole, lampArm, lampHood, bulb);
 
-    // Shuttered Sari-Sari Store (East side: 11.5, 0, 49.5)
+    // Shuttered Sari-Sari Store (East side: 11.5, 0, 49.5) — wooden awning, shelves + snack jars, dusty window, slatted shutter
     const sariGroup = new THREE.Group();
     sariGroup.position.set(11.5, 0, 49.5);
-    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.0, 4.8), stoneMat);
-    sBack.position.set(2.1, 1.5, 0);
-    const sN = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.0, 0.3), stoneMat);
-    sN.position.set(0, 1.5, -2.25);
-    const sS = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.0, 0.3), stoneMat);
-    sS.position.set(0, 1.5, 2.25);
-    const sRoof = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.18, 5.4), yeroMat);
-    sRoof.position.set(0, 3.1, 0);
-    const sCounter = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 3.6), woodMat);
+    const sFloor = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.1, 4.8), stoneMat);
+    sFloor.position.set(0, 0.05, 0);
+    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.05, 4.8), stoneMat);
+    sBack.position.set(2.1, 1.52, 0);
+    const sN = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.05, 0.3), stoneMat);
+    sN.position.set(0, 1.52, -2.25);
+    const sS = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.05, 0.3), stoneMat);
+    sS.position.set(0, 1.52, 2.25);
+    const sRoof = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.16, 5.5), yeroMat);
+    sRoof.position.set(0, 3.12, 0);
+    sRoof.castShadow = !this.isSoftwareGl;
+    // Slanted protruding wooden front awning
+    const sAwning = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.08, 4.7), yeroMat);
+    sAwning.position.set(-2.55, 2.52, 0);
+    sAwning.rotation.z = 0.24;
+    [-1.95, 1.95].forEach((az) => {
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.08, 0.08), woodMat);
+      brace.position.set(-2.25, 2.22, az);
+      brace.rotation.z = 0.65;
+      sariGroup.add(brace);
+    });
+    // Dusty side window with wooden grille bars on north wall
+    const winPane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.3, 0.9),
+      new THREE.MeshStandardMaterial({ color: 0x3a424d, roughness: 0.4, metalness: 0.2, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+    );
+    winPane.position.set(0.2, 1.75, -2.41);
+    for (let gx = -0.45; gx <= 0.46; gx += 0.3) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.9, 0.05), ironMat);
+      bar.position.set(0.2 + gx, 1.75, -2.43);
+      sariGroup.add(bar);
+    }
+    // Wooden counter (top flush at y = 0.90)
+    const sCounter = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.9, 3.6), woodMat);
     sCounter.position.set(0.8, 0.45, 0);
-    // Sliding rusted metal shutter
-    this.sariShutterMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 4.2), yeroMat);
-    this.sariShutterMesh.position.set(-1.95, 1.35, 0);
-    sariGroup.add(sBack, sN, sS, sRoof, sCounter, this.sariShutterMesh);
+    sCounter.receiveShadow = true;
+    // Interior back shelves stocked with muted glass snack jars & tins
+    const jarColors = [0x8b3a2e, 0x3f5e42, 0x9b7a38, 0x455a73];
+    for (let sy = 1.15; sy <= 2.15; sy += 0.5) {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.06, 3.8), woodMat);
+      shelf.position.set(1.76, sy, 0);
+      sariGroup.add(shelf);
+      for (let j = 0; j < 6; j++) {
+        const jar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.08, 0.085, 0.22, 8),
+          new THREE.MeshStandardMaterial({ color: jarColors[(j + Math.round(sy * 3)) % jarColors.length], roughness: 0.45, metalness: 0.2 })
+        );
+        jar.position.set(1.72, sy + 0.14, -1.45 + j * 0.58);
+        sariGroup.add(jar);
+      }
+    }
+    // Sliding slatted steel roll-up shutter
+    const shutterGroup = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 4.2), yeroMat);
+    shutterGroup.position.set(-1.95, 1.35, 0);
+    for (let sl = -1.1; sl <= 1.1; sl += 0.22) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.04, 4.18), ironMat);
+      slat.position.set(-0.01, sl, 0);
+      shutterGroup.add(slat);
+    }
+    this.sariShutterMesh = shutterGroup;
+    sariGroup.add(sFloor, sBack, sN, sS, sRoof, sAwning, winPane, sCounter, this.sariShutterMesh);
     this.scene.add(sariGroup);
 
     this.addCollider('sari_back', 'exterior', 13.6, 49.5, 0.4, 4.8);
@@ -1111,17 +1474,69 @@ export class SceneManager {
       mesh: this.sariShutterMesh,
     });
 
-    // Barrio Archway Gate (Z = 42.5) — chained shut until cut with Bolt Cutters!
-    [-3.2, 3.2].forEach((ax) => {
-      const p = new THREE.Mesh(new THREE.BoxGeometry(0.75, 4.2, 0.75), stoneMat);
-      p.position.set(ax, 2.1, 42.5);
-      this.scene.add(p);
+    // Barrio Archway Gate (Z = 42.5) — flaking arched concrete pillars, weathered wooden signboard, rusted iron double-gate + chain + brass padlock
+    const brassPadlockMat = new THREE.MeshStandardMaterial({ color: 0xb88b32, roughness: 0.42, metalness: 0.85 });
+    [-3.3, 3.3].forEach((ax) => {
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.48, 1.15), stoneMat);
+      plinth.position.set(ax, 0.24, 42.5);
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.82, 3.85, 0.82), stoneMat);
+      p.position.set(ax, 2.38, 42.5);
+      p.castShadow = !this.isSoftwareGl;
+      p.receiveShadow = true;
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.24, 1.08), stoneMat);
+      cap.position.set(ax, 4.38, 42.5);
+      this.scene.add(plinth, p, cap);
     });
-    const archTop = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.55, 0.65), stoneMat);
-    archTop.position.set(0, 4.15, 42.5);
-    this.scene.add(archTop);
-    this.archwayChainMesh = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.8, 0.22), ironMat);
-    this.archwayChainMesh.position.set(0, 1.4, 42.5);
+    // Overhead concrete arch lintel + wooden "BARRIO SAN ISIDRO" signboard
+    const archTop = new THREE.Mesh(new THREE.BoxGeometry(7.7, 0.62, 0.72), stoneMat);
+    archTop.position.set(0, 4.48, 42.5);
+    const archCrown = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.42, 0.68), stoneMat);
+    archCrown.position.set(0, 4.95, 42.5);
+    const barrioSignMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.3, 1.05),
+      new THREE.MeshStandardMaterial({ map: this.textures.barrioSign, roughness: 0.82, metalness: 0.08 })
+    );
+    barrioSignMesh.position.set(0, 4.58, 42.9);
+    const barrioSignBack = barrioSignMesh.clone();
+    barrioSignBack.rotation.y = Math.PI;
+    barrioSignBack.position.set(0, 4.58, 42.1);
+    this.scene.add(archTop, archCrown, barrioSignMesh, barrioSignBack);
+
+    // Rusted iron double-gate bars + chain + brass padlock (hidden as one Group when cut!)
+    const gateGroup = new THREE.Group();
+    gateGroup.position.set(0, 0, 42.5);
+    // Horizontal cross rails
+    [0.4, 1.5, 2.5].forEach((ry) => {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.08, 0.09), ironMat);
+      rail.position.set(0, ry, 0);
+      gateGroup.add(rail);
+    });
+    // Vertical iron pickets across double gate
+    for (let bx = -2.7; bx <= 2.75; bx += 0.32) {
+      if (Math.abs(bx) < 0.08) continue;
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 2.75, 6), ironMat);
+      bar.position.set(bx, 1.4, 0);
+      gateGroup.add(bar);
+    }
+    // Center meeting posts
+    [-0.08, 0.08].forEach((cx) => {
+      const mp = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.85, 0.12), ironMat);
+      mp.position.set(cx, 1.42, 0);
+      gateGroup.add(mp);
+    });
+    // Wrapped rusted iron chain links across the center + hanging brass padlock
+    for (let ci = -3; ci <= 3; ci++) {
+      const link = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.02, 6, 10), yeroMat);
+      link.position.set(ci * 0.09, 1.46 + Math.abs(ci) * 0.015, 0.13);
+      link.rotation.y = ci % 2 === 0 ? 0 : Math.PI / 2;
+      gateGroup.add(link);
+    }
+    const lockBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.08), brassPadlockMat);
+    lockBody.position.set(0, 1.24, 0.17);
+    const lockShackle = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.018, 6, 12, Math.PI), ironMat);
+    lockShackle.position.set(0, 1.35, 0.17);
+    gateGroup.add(lockBody, lockShackle);
+    this.archwayChainMesh = gateGroup;
     this.scene.add(this.archwayChainMesh);
 
     this.addCollider('arch_l', 'exterior', -11.5, 42.5, 16.5, 0.8);
@@ -1775,6 +2190,32 @@ export class SceneManager {
       positions.push([-22.5 - Math.random() * 6, 0, z]);
       positions.push([22.5 + Math.random() * 6, 0, z]);
     }
+
+    // Dense curved clustered bamboo framing BOTH sides of the Chapter 1 & 2 road (clears buildings!)
+    const clearsBuildings = (x: number, z: number): boolean => {
+      if (x > -9.2 && x < -3.2 && z > 45.8 && z < 52.2) return false; // Waiting Shed
+      if (x > 8.2 && x < 14.8 && z > 46.2 && z < 52.8) return false; // Sari-Sari Store
+      if (x > 9.0 && x < 16.0 && z > 30.0 && z < 37.0) return false; // Outpost
+      if (x > -17.5 && x < -9.0 && z > 24.5 && z < 33.5) return false; // Chapel
+      if (x > -15.5 && x < -9.5 && z > 16.5 && z < 22.5) return false; // Tool Shed
+      if (x > 4.5 && x < 15.5 && z > 17.5 && z < 25.0) return false; // Generator & Well
+      if (Math.abs(x) < 4.5 && z > 40.5 && z < 44.5) return false; // Archway opening
+      if (x < -14 && z > 49.5 && z < 55.5) return false; // Side road exit
+      return true;
+    };
+    const roadClusters: [number, number][] = [];
+    for (let z = 17; z <= 54.5; z += 3.0) {
+      roadClusters.push([-5.6 - Math.random() * 3.8, z], [5.8 + Math.random() * 4.2, z]);
+      roadClusters.push([-12.5 - Math.random() * 5.0, z], [12.8 + Math.random() * 5.0, z]);
+    }
+    roadClusters.forEach(([cx, cz]) => {
+      if (!clearsBuildings(cx, cz)) return;
+      const clusterSize = 3 + Math.floor(Math.random() * 3);
+      for (let k = 0; k < clusterSize; k++) {
+        positions.push([cx + (Math.random() - 0.5) * 1.4, 0, cz + (Math.random() - 0.5) * 1.4]);
+      }
+    });
+
     const mazeWalls: { x: number; z: number; w: number; d: number }[] = [
       { x: -11.5, z: -38.5, w: 9.0, d: 2.2 },
       { x: 11.5, z: -38.5, w: 9.0, d: 2.2 },
@@ -1792,22 +2233,38 @@ export class SceneManager {
 
     const bambooInst = new THREE.InstancedMesh(stalkGeo, bambooMat, positions.length);
     bambooInst.frustumCulled = false;
+    const leafGeo = new THREE.ConeGeometry(0.85, 2.2, 5);
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x162617, roughness: 0.94, metalness: 0.02 });
+    const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, positions.length);
+    leafInst.frustumCulled = false;
     const tint = new THREE.Color();
     positions.forEach(([x, y, z], i) => {
       _dummyPos.set(x, y, z);
-      _dummyEuler.set((Math.random() - 0.5) * 0.14, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.14);
+      const tiltX = (Math.random() - 0.5) * 0.22;
+      const tiltZ = (Math.random() - 0.5) * 0.22;
+      _dummyEuler.set(tiltX, Math.random() * Math.PI * 2, tiltZ);
       _dummyQuat.setFromEuler(_dummyEuler);
-      const s = 0.85 + Math.random() * 0.35;
-      _dummyScale.set(s, 0.85 + Math.random() * 0.45, s);
+      const s = 0.82 + Math.random() * 0.36;
+      const sy = 0.85 + Math.random() * 0.45;
+      _dummyScale.set(s, sy, s);
       _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
       bambooInst.setMatrixAt(i, _dummyMatrix);
-      tint.setHSL(0.26 + (Math.random() - 0.5) * 0.04, 0.22, 0.22 + Math.random() * 0.1);
+      tint.setHSL(0.26 + (Math.random() - 0.5) * 0.04, 0.24, 0.2 + Math.random() * 0.1);
       bambooInst.setColorAt(i, tint);
+
+      // Subtle foliage crown tuft atop each stalk curving gently inward
+      _dummyPos.set(x + tiltZ * 2.5, y + 6.9 * sy, z - tiltX * 2.5);
+      _dummyEuler.set(Math.random() * 0.4, Math.random() * Math.PI * 2, Math.random() * 0.4);
+      _dummyQuat.setFromEuler(_dummyEuler);
+      _dummyScale.set(0.8 + Math.random() * 0.7, 0.65 + Math.random() * 0.6, 0.8 + Math.random() * 0.7);
+      _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
+      leafInst.setMatrixAt(i, _dummyMatrix);
     });
     bambooInst.instanceMatrix.needsUpdate = true;
+    leafInst.instanceMatrix.needsUpdate = true;
     if (bambooInst.instanceColor) bambooInst.instanceColor.needsUpdate = true;
     this.bambooInstMesh = bambooInst;
-    this.scene.add(bambooInst);
+    this.scene.add(bambooInst, leafInst);
 
     // Red Cloth Ribbons (ZERO PointLights — emissive fabric only!)
     const ribbonMat = new THREE.MeshStandardMaterial({
@@ -1838,24 +2295,33 @@ export class SceneManager {
       { x: 8.5, z: -49.5, r: 2.5 },
       { x: -9.0, z: -66.5, r: 2.8 },
       { x: 9.0, z: -66.5, r: 2.8 },
+      // Chapter 1 road-border wild cogon grass patches
+      { x: -4.8, z: 53.4, r: 2.1 },
+      { x: 5.2, z: 53.2, r: 2.3 },
+      { x: -5.4, z: 44.8, r: 2.0 },
+      { x: 5.6, z: 45.2, r: 2.2 },
+      { x: 7.4, z: 47.0, r: 1.8 },
+      { x: -8.8, z: 45.2, r: 2.3 },
+      { x: 6.2, z: 39.2, r: 2.4 },
+      { x: -6.0, z: 39.2, r: 2.4 },
     ];
-    const bladeGeo = new THREE.ConeGeometry(0.11, 1.55, 4);
-    bladeGeo.translate(0, 0.77, 0);
+    const bladeGeo = new THREE.ConeGeometry(0.09, 1.35, 4);
+    bladeGeo.translate(0, 0.67, 0);
     const grassInst = new THREE.InstancedMesh(
       bladeGeo,
-      new THREE.MeshStandardMaterial({ color: 0x1e2e16, roughness: 0.92 }),
-      this.tallGrassZones.length * 32
+      new THREE.MeshStandardMaterial({ color: 0x1b2915, roughness: 0.94 }),
+      this.tallGrassZones.length * 36
     );
     grassInst.frustumCulled = false;
     let gi = 0;
     this.tallGrassZones.forEach((gz) => {
-      for (let b = 0; b < 32; b++) {
+      for (let b = 0; b < 36; b++) {
         const a = Math.random() * Math.PI * 2;
         const r = Math.sqrt(Math.random()) * gz.r;
         _dummyPos.set(gz.x + Math.cos(a) * r, 0, gz.z + Math.sin(a) * r);
-        _dummyEuler.set((Math.random() - 0.5) * 0.3, Math.random() * Math.PI, (Math.random() - 0.5) * 0.3);
+        _dummyEuler.set((Math.random() - 0.5) * 0.34, Math.random() * Math.PI, (Math.random() - 0.5) * 0.34);
         _dummyQuat.setFromEuler(_dummyEuler);
-        const s = 0.8 + Math.random() * 0.45;
+        const s = 0.72 + Math.random() * 0.5;
         _dummyScale.set(s, s, s);
         _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
         grassInst.setMatrixAt(gi++, _dummyMatrix);
@@ -2008,23 +2474,93 @@ export class SceneManager {
   private buildCollectiblesAndNotes(): void {
     const brassMat = new THREE.MeshStandardMaterial({
       color: 0xd4a038,
-      emissive: 0x5c3a0a,
-      emissiveIntensity: 0.48,
-      roughness: 0.35,
+      emissive: 0x4a2f08,
+      emissiveIntensity: 0.32,
+      roughness: 0.32,
+      metalness: 0.88,
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x2b2d30,
+      roughness: 0.45,
       metalness: 0.85,
     });
+    const gripRedMat = new THREE.MeshStandardMaterial({
+      color: 0x7c201b,
+      roughness: 0.82,
+      metalness: 0.08,
+    });
     const paperMat = new THREE.MeshStandardMaterial({
-      color: 0xe3d1a4,
-      emissive: 0x423010,
-      emissiveIntensity: 0.35,
-      roughness: 0.9,
+      map: this.textures.paperNote,
+      emissive: 0x2b1d0c,
+      emissiveIntensity: 0.22,
+      roughness: 0.94,
+      side: THREE.DoubleSide,
     });
     const flowerMat = new THREE.MeshStandardMaterial({
       color: 0xe8e6de,
-      emissive: 0x7ab8c9,
-      emissiveIntensity: 0.48,
-      roughness: 0.6,
+      emissive: 0x5c9ab0,
+      emissiveIntensity: 0.35,
+      roughness: 0.65,
     });
+
+    // Helper: curled sepia paper sheet (never a glowing white cube!)
+    const makeCurledNoteMesh = (): THREE.Mesh => {
+      const geo = new THREE.PlaneGeometry(0.32, 0.38, 4, 4);
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vy = posAttr.getY(i);
+        const curl = (vx * vx + vy * vy) * 0.45;
+        posAttr.setZ(i, curl);
+      }
+      geo.computeVertexNormals();
+      const sheet = new THREE.Mesh(geo, paperMat);
+      sheet.rotation.x = -Math.PI / 2;
+      sheet.rotation.z = (Math.random() - 0.5) * 0.45;
+      return sheet;
+    };
+
+    // Helper: detailed twin-handle steel Bolt Cutters leaning at an angle
+    const makeBoltCuttersGroup = (): THREE.Group => {
+      const bc = new THREE.Group();
+      const hL = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.56, 8), gripRedMat);
+      hL.position.set(-0.07, 0.28, 0);
+      hL.rotation.z = -0.14;
+      const hR = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.56, 8), gripRedMat);
+      hR.position.set(0.07, 0.28, 0);
+      hR.rotation.z = 0.14;
+      const jawL = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.18, 0.03), darkSteelMat);
+      jawL.position.set(-0.035, 0.6, 0);
+      jawL.rotation.z = -0.22;
+      const jawR = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.18, 0.03), darkSteelMat);
+      jawR.position.set(0.035, 0.6, 0);
+      jawR.rotation.z = 0.22;
+      const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.05, 8), darkSteelMat);
+      bolt.rotation.x = Math.PI / 2;
+      bolt.position.set(0, 0.53, 0);
+      bc.add(hL, hR, jawL, jawR, bolt);
+      bc.rotation.x = -0.35; // leaning back naturally against the counter!
+      return bc;
+    };
+
+    // Helper: Lola's round brass pocket watch with top bail + chain loop
+    const makePocketWatchGroup = (): THREE.Group => {
+      const pw = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.032, 18), brassMat);
+      const face = new THREE.Mesh(
+        new THREE.CircleGeometry(0.088, 16),
+        new THREE.MeshStandardMaterial({ color: 0xe6dbc0, roughness: 0.5, metalness: 0.1 })
+      );
+      face.rotation.x = -Math.PI / 2;
+      face.position.y = 0.017;
+      const bail = new THREE.Mesh(new THREE.TorusGeometry(0.025, 0.008, 6, 12), brassMat);
+      bail.position.set(0, 0.01, -0.125);
+      const chain = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.005, 6, 18, Math.PI * 1.4), brassMat);
+      chain.rotation.x = Math.PI / 2;
+      chain.position.set(0.09, 0.008, -0.14);
+      pw.add(body, face, bail, chain);
+      return pw;
+    };
 
     const addSimplePickup = (
       id: string,
@@ -2034,13 +2570,22 @@ export class SceneManager {
       subtext: string,
       pos: [number, number, number],
       color: number,
-      opts?: { shape?: 'box' | 'disc' | 'key' | 'flower' | 'stick'; isFake?: boolean; diaryEntry?: DiaryEntry }
+      opts?: {
+        shape?: 'box' | 'disc' | 'key' | 'flower' | 'stick' | 'watch' | 'bolt_cutters';
+        isFake?: boolean;
+        diaryEntry?: DiaryEntry;
+        surfaceY?: number;
+      }
     ) => {
       const g = new THREE.Group();
       g.position.set(...pos);
       const shape = opts?.shape ?? 'disc';
-      if (shape === 'box') {
-        g.add(new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.08, 0.4), paperMat));
+      if (shape === 'watch') {
+        g.add(makePocketWatchGroup());
+      } else if (shape === 'bolt_cutters') {
+        g.add(makeBoltCuttersGroup());
+      } else if (shape === 'box') {
+        g.add(makeCurledNoteMesh());
       } else if (shape === 'key') {
         g.add(new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.028, 8, 12), brassMat));
       } else if (shape === 'flower') {
@@ -2050,7 +2595,7 @@ export class SceneManager {
       } else if (shape === 'stick') {
         const stick = new THREE.Mesh(
           new THREE.CylinderGeometry(0.03, 0.03, 0.48, 8),
-          new THREE.MeshStandardMaterial({ color: 0xb03030, emissive: 0xd97706, emissiveIntensity: 0.5 })
+          new THREE.MeshStandardMaterial({ color: 0xb03030, emissive: 0xd97706, emissiveIntensity: 0.45 })
         );
         stick.rotation.z = 0.25;
         g.add(stick);
@@ -2061,14 +2606,17 @@ export class SceneManager {
             new THREE.MeshStandardMaterial({
               color,
               emissive: opts?.isFake ? 0x5c1111 : color,
-              emissiveIntensity: 0.4,
+              emissiveIntensity: 0.32,
               roughness: opts?.isFake ? 0.88 : 0.3,
               metalness: opts?.isFake ? 0.1 : 0.85,
             })
           )
         );
       }
-      g.add(makeGlowHalo(color, 0.38));
+      g.add(makeGlowHalo(color, shape === 'box' ? 0.28 : 0.34));
+      if (opts?.surfaceY !== undefined) {
+        groundToSurface(g, opts.surfaceY);
+      }
       this.scene.add(g);
 
       this.interactables.push({
@@ -2077,7 +2625,7 @@ export class SceneManager {
         floor,
         label,
         subtext,
-        position: new THREE.Vector3(...pos),
+        position: new THREE.Vector3(pos[0], g.position.y, pos[2]),
         radius: 2.5,
         mesh: g,
         isFake: opts?.isFake,
@@ -2085,70 +2633,83 @@ export class SceneManager {
       });
     };
 
-    // Chapter 1 items
-    addSimplePickup('lola_watch', 'watch', 'exterior', "Pick up Lola Soling's Pocket Watch", 'Stopped at 3:00 AM', [-6.2, 0.6, 48.3], 0xd4a038, { shape: 'disc' });
-    addSimplePickup('bolt_cutters', 'bolt_cutters', 'exterior', 'Take Bolt Cutters', 'Cuts the chain on the Barrio Archway Gate', [12.2, 0.98, 48.9], 0xd97706, { shape: 'key' });
+    // Chapter 1 items (Box3-grounded flush on Waiting Shed bench y=0.52 & Sari-Sari counter y=0.90!)
+    addSimplePickup('lola_watch', 'watch', 'exterior', "Pick up Lola Soling's Pocket Watch", 'Stopped at 3:00 AM', [-6.75, 0.52, 48.2], 0xd4a038, { shape: 'watch', surfaceY: 0.52 });
+    addSimplePickup('bolt_cutters', 'bolt_cutters', 'exterior', 'Take Bolt Cutters', 'Cuts the chain on the Barrio Archway Gate', [12.15, 0.9, 48.9], 0xd97706, { shape: 'bolt_cutters', surfaceY: 0.9 });
 
     // Chapter 2 items
-    addSimplePickup('outpost_key', 'outpost_key', 'exterior', 'Take Outpost Key', 'Unlocks the Dry Well winch', [13.2, 0.96, 32.8], 0xd4a038, { shape: 'key' });
-    addSimplePickup('matchbox', 'matchbox', 'exterior', 'Take Confessional Matchbox', 'Lights the 3 chapel altar candles', [-14.8, 0.9, 31.8], 0xd97706, { shape: 'box' });
-    addSimplePickup('crank_fuse', 'crank_fuse', 'exterior', 'Take Generator Crank & Heavy Fuse', 'Tool Shed — restores power to the Bahay na Bato gate', [-13.2, 0.92, 19.5], 0xd4a038, { shape: 'key' });
+    addSimplePickup('outpost_key', 'outpost_key', 'exterior', 'Take Outpost Key', 'Unlocks the Dry Well winch', [13.2, 0.88, 32.8], 0xd4a038, { shape: 'key', surfaceY: 0.88 });
+    addSimplePickup('matchbox', 'matchbox', 'exterior', 'Take Confessional Matchbox', 'Lights the 3 chapel altar candles', [-14.8, 0.85, 31.8], 0xd97706, { shape: 'box', surfaceY: 0.85 });
+    addSimplePickup('crank_fuse', 'crank_fuse', 'exterior', 'Take Generator Crank & Heavy Fuse', 'Tool Shed — restores power to the Bahay na Bato gate', [-13.2, 0.88, 19.5], 0xd4a038, { shape: 'key', surfaceY: 0.04 });
 
     // Chapter 3 & 4 items (Ground Floor & Upper Floor)
-    addSimplePickup('brass_crest', 'brass_crest', 'ground', 'Take Brass Crest', 'Unlocks the Grand Staircase Gate', [9.2, 0.98, 8.2], 0xd4a038, { shape: 'key' });
+    addSimplePickup('brass_crest', 'brass_crest', 'ground', 'Take Brass Crest', 'Unlocks the Grand Staircase Gate', [9.2, 0.9, 8.2], 0xd4a038, { shape: 'key', surfaceY: 0.9 });
     addSimplePickup('amulet_sun', 'amulet', 'ground', 'Take Amulet #1 (Sun Anting-Anting)', 'Inside the cold rice pot — genuine brass', [-8.8, 1.24, 7.2], 0xd4a038, { isFake: false });
     addSimplePickup('amulet_moon', 'amulet', 'upper', 'Take Amulet #2 (Crescent Moon)', 'Master Bedroom vanity — genuine silver-brass', [8.8, 5.1, -9.8], 0xb8c2cc, { isFake: false });
     addSimplePickup('amulet_key', 'amulet', 'upper', 'Take Amulet #3 (Crossed Key)', 'Hidden Study shelf — genuine brass', [-10.2, 5.1, -9.4], 0xd9b36c, { isFake: false });
-    addSimplePickup('amulet_cracked_eye', 'amulet', 'upper', 'Take Amulet #4 (Cracked Eye — Balete Bark)', 'Balcony display case — feels cold and cursed...', [0, 5.2, 11.4], 0x991b1b, { isFake: true });
+    addSimplePickup('amulet_cracked_eye', 'amulet', 'upper', 'Take Amulet #4 (Cracked Eye — Balete Bark)', 'Balcony display case — feels cold and cursed...', [0, 5.12, 11.4], 0x991b1b, { isFake: true, surfaceY: 5.12 });
 
     // Chapter 7: 3 Blessed Incense Sticks in Bamboo Maze sub-clearings
-    addSimplePickup('incense_1', 'incense', 'exterior', 'Take Blessed Incense Stick (1/3)', 'West red-ribbon clearing', [-9.2, 0.65, -42.5], 0xd97706, { shape: 'stick' });
-    addSimplePickup('incense_2', 'incense', 'exterior', 'Take Blessed Incense Stick (2/3)', 'East red-ribbon clearing', [9.2, 0.65, -49.5], 0xd97706, { shape: 'stick' });
-    addSimplePickup('incense_3', 'incense', 'exterior', 'Take Blessed Incense Stick (3/3)', 'North maze bend', [0, 0.65, -55.5], 0xd97706, { shape: 'stick' });
+    addSimplePickup('incense_1', 'incense', 'exterior', 'Take Blessed Incense Stick (1/3)', 'West red-ribbon clearing', [-9.2, 0.65, -42.5], 0xd97706, { shape: 'stick', surfaceY: 0.05 });
+    addSimplePickup('incense_2', 'incense', 'exterior', 'Take Blessed Incense Stick (2/3)', 'East red-ribbon clearing', [9.2, 0.65, -49.5], 0xd97706, { shape: 'stick', surfaceY: 0.05 });
+    addSimplePickup('incense_3', 'incense', 'exterior', 'Take Blessed Incense Stick (3/3)', 'North maze bend', [0, 0.65, -55.5], 0xd97706, { shape: 'stick', surfaceY: 0.05 });
 
     // 3 Hidden White Sampaguita Garlands (Ending 6)
-    addSimplePickup('sampaguita_chapel', 'sampaguita', 'exterior', 'Gather Sampaguita Offering #1', 'Chapel back pew', [-11.8, 0.64, 31.3], 0xa5d8eb, { shape: 'flower' });
+    addSimplePickup('sampaguita_chapel', 'sampaguita', 'exterior', 'Gather Sampaguita Offering #1', 'Chapel back pew', [-11.8, 0.56, 31.3], 0xa5d8eb, { shape: 'flower', surfaceY: 0.56 });
     addSimplePickup('sampaguita_kitchen', 'sampaguita', 'ground', 'Gather Sampaguita Offering #2', 'Kitchen windowsill', [-12.1, 1.2, 9.6], 0xa5d8eb, { shape: 'flower' });
     addSimplePickup('sampaguita_bedroom', 'sampaguita', 'upper', 'Gather Sampaguita Offering #3', 'Master Bedroom window sill', [12.1, 5.3, -7.8], 0xa5d8eb, { shape: 'flower' });
 
-    // Notes #1–#7 (Note #8 is the Basement Ritual Scroll)
-    const notePlacements: { id: string; floor: FloorLevel; pos: [number, number, number] }[] = [
-      { id: 'note_telegram', floor: 'exterior', pos: [-5.5, 0.58, 49.0] },
-      { id: 'note_storekeeper', floor: 'exterior', pos: [12.2, 0.98, 50.1] },
-      { id: 'note_logbook', floor: 'exterior', pos: [13.2, 0.96, 34.1] },
+    // Notes #1–#7 (Note #8 is the Basement Ritual Scroll) — curled aged sepia paper sheets grounded flush!
+    const notePlacements: { id: string; floor: FloorLevel; pos: [number, number, number]; surfaceY?: number }[] = [
+      { id: 'note_telegram', floor: 'exterior', pos: [-6.7, 0.52, 49.05], surfaceY: 0.52 },
+      { id: 'note_storekeeper', floor: 'exterior', pos: [12.35, 0.9, 50.0], surfaceY: 0.9 },
+      { id: 'note_logbook', floor: 'exterior', pos: [13.2, 0.88, 34.1], surfaceY: 0.88 },
       { id: 'note_diary_1', floor: 'ground', pos: [0.6, 1.05, 6.2] },
-      { id: 'note_diary_2', floor: 'ground', pos: [-7.8, 1.05, 7.2] },
+      { id: 'note_diary_2', floor: 'ground', pos: [-7.8, 0.94, 7.2], surfaceY: 0.94 },
       { id: 'note_diary_3', floor: 'upper', pos: [10.6, 5.1, -5.8] },
       { id: 'note_confession', floor: 'upper', pos: [-8.6, 5.1, -9.4] },
     ];
     notePlacements.forEach((np) => {
       const entry = STORY_NOTES.find((n) => n.id === np.id);
       if (!entry) return;
-      addSimplePickup(entry.id, 'diary', np.floor, `Read: ${entry.title}`, entry.location, np.pos, 0xd99b52, { shape: 'box', diaryEntry: entry });
+      addSimplePickup(entry.id, 'diary', np.floor, `Read: ${entry.title}`, entry.location, np.pos, 0xc98f46, {
+        shape: 'box',
+        diaryEntry: entry,
+        surfaceY: np.surfaceY,
+      });
     });
   }
 
   private buildAtmosphereParticles(): void {
-    const rainCount = this.isSoftwareGl ? 600 : 1500;
-    const rainPos = new Float32Array(rainCount * 3);
+    // Crisp thin angled rain streaks using LineSegments (replaces flat blocky square Points!)
+    const rainCount = this.isSoftwareGl ? 320 : 850;
+    const rainVerts = new Float32Array(rainCount * 2 * 3);
     for (let i = 0; i < rainCount; i++) {
-      rainPos[i * 3] = (Math.random() - 0.5) * 70;
-      rainPos[i * 3 + 1] = Math.random() * 20;
-      rainPos[i * 3 + 2] = (Math.random() - 0.5) * 140 - 15;
+      const rx = (Math.random() - 0.5) * 44;
+      const ry = Math.random() * 19;
+      const rz = (Math.random() - 0.5) * 44;
+      const streakLen = 0.55 + Math.random() * 0.45;
+      const base = i * 6;
+      rainVerts[base] = rx;
+      rainVerts[base + 1] = ry;
+      rainVerts[base + 2] = rz;
+      rainVerts[base + 3] = rx - 0.08;
+      rainVerts[base + 4] = ry - streakLen;
+      rainVerts[base + 5] = rz - 0.06;
     }
     const rainGeo = new THREE.BufferGeometry();
-    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
-    this.rainPoints = new THREE.Points(
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainVerts, 3));
+    this.rainLines = new THREE.LineSegments(
       rainGeo,
-      new THREE.PointsMaterial({
-        color: 0x9bb4cc,
-        size: 0.13,
+      new THREE.LineBasicMaterial({
+        color: 0x9ab4d1,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.28,
         depthWrite: false,
       })
     );
-    this.scene.add(this.rainPoints);
+    this.rainLines.frustumCulled = false;
+    this.scene.add(this.rainLines);
 
     const sporePos = new Float32Array(180 * 3);
     for (let i = 0; i < 180; i++) {
@@ -2274,6 +2835,32 @@ export class SceneManager {
       it.consumed = false;
       it.mesh.visible = !it.hiddenUntilUnlocked;
     });
+    // v3.0 Reset states & apply deterministic lobby seed shuffle
+    this.batteryLevel = 100;
+    this.batteriesHeld = 1;
+    this.hasGasera = false;
+    this.gaseraOn = false;
+    this.hasPolaroid = false;
+    this.polaroidFilm = 3;
+    this.polaroidFlashAlpha = 0;
+    this.oracionRevealTimer = 0;
+    this.oracionClueMeshes.forEach((m) => (m.visible = false));
+    this.radioActive = false;
+    this.radioBattery = 100;
+    this.isSpirit = false;
+    this.spiritCooldown = 0;
+    this.downedTimeLeft = 45;
+    this.isPossessed = false;
+    this.possessionTimer = 0;
+    this.weatherIntensity = 0.25;
+    this.lightningTimer = 18;
+    this.lightningFlash = 0;
+    this.creakAlertTimer = 0;
+    this.creakCooldown = 0;
+    this.directorCalmTimer = 0;
+    this.directorCooldown = 35;
+    this.mimicCallTimer = 60 + Math.random() * 25;
+    this.applySeededItemShuffle(params.progress.runSeed || 1984);
     this.pingPool.forEach((p) => {
       p.active = false;
       p.mesh.visible = false;
@@ -2281,6 +2868,35 @@ export class SceneManager {
 
     this.syncProgressToWorld(params.progress);
     this.requestPointerLock();
+  }
+
+  private applySeededItemShuffle(seed: number): void {
+    const rng = createSeededRng(seed);
+    // Shuffle positions among the 3 Sampaguita nodes so every run plays differently!
+    const sampNodes = this.interactables.filter((n) => n.kind === 'sampaguita');
+    const sampPos = sampNodes.map((n) => n.position.clone());
+    for (let i = sampPos.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [sampPos[i], sampPos[j]] = [sampPos[j], sampPos[i]];
+    }
+    sampNodes.forEach((n, idx) => {
+      n.position.copy(sampPos[idx]);
+      n.mesh.position.copy(sampPos[idx]);
+    });
+    // Shuffle decoy/relic glows slightly along safe verified spots
+    const amuNodes = this.interactables.filter((n) => n.kind === 'amulet' && !n.isFake);
+    const amuFloorsMatch = amuNodes.every((n) => n.floor === 'upper');
+    if (amuFloorsMatch && amuNodes.length >= 2) {
+      const spots = amuNodes.map((n) => n.position.clone());
+      for (let i = spots.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [spots[i], spots[j]] = [spots[j], spots[i]];
+      }
+      amuNodes.forEach((n, idx) => {
+        n.position.copy(spots[idx]);
+        n.mesh.position.copy(spots[idx]);
+      });
+    }
   }
 
   public stopSession(): void {
@@ -2496,6 +3112,9 @@ export class SceneManager {
   public reviveLocalPlayer(reviverName: string): void {
     if (!this.downed) return;
     this.downed = false;
+    this.isSpirit = false;
+    this.isPossessed = false;
+    this.downedTimeLeft = 45;
     this.sanity = Math.max(60, this.sanity);
     this.grabsRemaining = Math.max(2, this.grabsRemaining);
     this.audio.playPickup('sampaguita');
@@ -2669,16 +3288,55 @@ export class SceneManager {
     }
 
     if (wasHeld) return;
+    if (this.isSpirit && e.code === 'Space') {
+      e.preventDefault();
+      if (this.spiritCooldown <= 0) {
+        this.spiritCooldown = 20;
+        this.triggerSpiritChimeLocal(this.playerPos.x, this.playerPos.y, this.playerPos.z);
+        this.callbacks.onSpiritPingCreated?.(this.playerPos.x, this.playerPos.y, this.playerPos.z);
+      }
+      return;
+    }
     if (e.code === 'KeyF') {
-      this.flashlightOn = !this.flashlightOn;
-      this.audio.playFlashlightClick(this.flashlightOn);
-      this.flashlightNoisePulse = 0.85;
+      if (this.batteryLevel > 0 || !this.flashlightOn) {
+        this.flashlightOn = !this.flashlightOn;
+        if (this.batteryLevel <= 0) this.flashlightOn = false;
+        this.audio.playFlashlightClick(this.flashlightOn);
+        this.flashlightNoisePulse = 0.85;
+      }
+    } else if (e.code === 'KeyR') {
+      if (this.batteriesHeld > 0 && this.batteryLevel < 98) {
+        this.batteriesHeld -= 1;
+        this.batteryLevel = 100;
+        this.audio.playFlashlightClick(true);
+      }
+    } else if (e.code === 'KeyG') {
+      if (this.hasGasera) {
+        this.gaseraOn = !this.gaseraOn;
+        this.audio.playFlashlightClick(this.gaseraOn);
+      }
+    } else if (e.code === 'KeyP') {
+      this.triggerPolaroidFlash();
+    } else if (e.code === 'KeyT') {
+      if ((this.progress?.totalPlayers ?? 1) > 1 && !this.isSpirit && this.radioBattery > 0) {
+        this.radioActive = true;
+        this.audio.playRadioBeep(true);
+        this.audio.setRadioStatic(true);
+        this.flashlightNoisePulse = 1.0;
+        // Talking on radio too close to monsters lures Elena!
+        this.entities.forEach((ent) => {
+          const d = Math.hypot(ent.group.position.x - this.playerPos.x, ent.group.position.z - this.playerPos.z);
+          if (ent.active && d < 18) ent.forceInvestigate(this.playerPos, 6.5);
+        });
+      }
     } else if (e.code === 'KeyC') {
       if (!this.isHiding) this.isCrouching = !this.isCrouching;
     } else if (e.code === 'KeyE') {
       this.triggerInteractPress();
     } else if (e.code === 'KeyQ') {
-      this.dropProximityPing();
+      if ((this.progress?.totalPlayers ?? 1) > 1) {
+        this.dropProximityPing();
+      }
     }
   }
 
@@ -2688,7 +3346,67 @@ export class SceneManager {
       this.holdProgress = 0;
       this.holdLabel = null;
       this.holdTargetId = null;
+    } else if (e.code === 'KeyT' && this.radioActive) {
+      this.radioActive = false;
+      this.audio.setRadioStatic(false);
+      this.audio.playRadioBeep(false);
     }
+  }
+
+  public triggerSpiritChimeLocal(x: number, y: number, z: number): void {
+    const slot = this.spiritBeaconMeshes.find((b) => b.timer <= 0) ?? this.spiritBeaconMeshes[0];
+    if (slot) {
+      slot.mesh.position.set(x, y, z);
+      slot.mesh.visible = true;
+      slot.timer = 4.5;
+    }
+    this.audio.playSpiritChime3D(x, y, z);
+  }
+
+  public playRemoteMimicCall(x: number, y: number, z: number, line: string): void {
+    this.audio.playMimicCall3D(x, y, z);
+    this.callbacks.onEntityWhisper({
+      id: `mimic-${Date.now()}`,
+      speaker: 'Distant Voice...?',
+      text: line,
+      style: 'whisper',
+      durationMs: 3000,
+    });
+  }
+
+  private triggerPolaroidFlash(): void {
+    if (!this.hasPolaroid || this.polaroidFilm <= 0 || this.isSpirit || this.isHiding) return;
+    this.polaroidFilm -= 1;
+    this.polaroidFlashAlpha = 1.0;
+    this.oracionRevealTimer = 6.5;
+    this.oracionClueMeshes.forEach((m) => (m.visible = true));
+    this.audio.playCameraFlash();
+    // Stun Elena for 2.5s if caught within camera cone & 14m!
+    _camDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    this.entities.forEach((ent) => {
+      if (!ent.active) return;
+      _toEntity.subVectors(ent.group.position, this.camera.position);
+      const dist = _toEntity.length();
+      if (dist < 14) {
+        _toEntity.normalize();
+        if (_camDir.dot(_toEntity) > 0.72) {
+          ent.stun(ent.type === 'kaperosa' ? 2.5 : 1.4);
+          this.callbacks.onStorySubtitle({
+            id: `pol-stun-${Date.now()}`,
+            speaker: 'Camera Flash',
+            text: ent.type === 'kaperosa' ? 'Elena recoiled from the strobe!' : 'The flash blinded it for a heartbeat!',
+            style: 'narrative',
+            durationMs: 2200,
+          });
+        }
+      }
+    });
+  }
+
+  public updateRemoteVoiceSpatial(peerId: string, remotePos: THREE.Vector3, viaRadio: boolean): void {
+    const dist = Math.hypot(remotePos.x - this.playerPos.x, remotePos.z - this.playerPos.z);
+    const muffled = Math.abs(remotePos.y - this.playerPos.y) > 2.5 || dist > 10;
+    this.audio.updateRemoteVoiceSpatial(peerId, remotePos.x, remotePos.y, remotePos.z, dist, muffled, viaRadio);
   }
 
   private dropProximityPing(): void {
@@ -2869,11 +3587,32 @@ export class SceneManager {
       case 'sampaguita':
         node.consumed = true; node.mesh.visible = false;
         this.audio.playPickup('sampaguita');
+        this.callbacks.onStatDelta?.({ cluesFound: 1 });
         this.callbacks.onPickupDelta(node.id, { kind: 'collect_sampaguita', id: node.id, playerName: this.localPlayerName });
+        break;
+      case 'battery':
+        node.consumed = true; node.mesh.visible = false;
+        this.batteriesHeld += 1;
+        this.audio.playPickup('key');
+        break;
+      case 'gasera':
+        node.consumed = true; node.mesh.visible = false;
+        this.hasGasera = true;
+        this.gaseraOn = true;
+        this.audio.playPickup('amulet');
+        break;
+      case 'polaroid':
+        node.consumed = true; node.mesh.visible = false;
+        this.hasPolaroid = true;
+        this.polaroidFilm = 3;
+        this.audio.playPickup('key');
+        this.callbacks.onStatDelta?.({ cluesFound: 1 });
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_polaroid', playerName: this.localPlayerName });
         break;
       case 'shawl':
         node.consumed = true; node.mesh.visible = false;
         this.audio.playPickup('paper');
+        this.callbacks.onStatDelta?.({ cluesFound: 1 });
         this.callbacks.onPickupDelta(node.id, { kind: 'find_shawl', playerName: this.localPlayerName });
         break;
       case 'balete_altar':
@@ -2960,6 +3699,7 @@ export class SceneManager {
         this.holdLabel = null;
         this.holdTargetId = null;
         this.audio.playPickup('sampaguita');
+        this.callbacks.onStatDelta?.({ revives: 1 });
         this.callbacks.onReviveTeammate(downedMate.state.id);
       }
       return;
@@ -3185,11 +3925,50 @@ export class SceneManager {
   }
 
   private updateAtmosphere(dt: number): void {
-    const rainAttr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    // Dynamic weather escalation (light drizzle Ch1 -> storm Ch2-5 -> heavy monsoon Ch6-8)
+    const targetWeather =
+      !this.progress || this.progress.dawnBreaking
+        ? 0.2
+        : this.progress.chapter >= 6
+          ? 1.0
+          : this.progress.chapter >= 2
+            ? 0.65
+            : 0.25;
+    this.weatherIntensity = THREE.MathUtils.damp(this.weatherIntensity, targetWeather, 0.25, dt);
+    this.audio.setWeatherIntensity(this.weatherIntensity);
+
+    // Real-time lightning flashes silhouetting entities against the canopy + scaled thunder
+    if (this.playing && !this.progress?.dawnBreaking) {
+      this.lightningTimer -= dt * (0.6 + this.weatherIntensity * 0.9);
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = 14 + Math.random() * 18;
+        this.lightningFlash = 1.0;
+        const intensity = 0.55 + this.weatherIntensity * 0.45;
+        window.setTimeout(() => {
+          if (!this.disposed) this.audio.playThunderScaled(intensity);
+        }, 450 + Math.random() * 1100);
+      }
+    }
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.4);
+      this.hemiLight.intensity = 0.62 + this.lightningFlash * 2.4;
+    } else if (!this.progress?.dawnBreaking) {
+      this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.62, 5, dt);
+    }
+
+    // Follow player horizontally so angled rain streaks always surround the camera cleanly
+    this.rainLines.position.set(this.camera.position.x, 0, this.camera.position.z);
+    const rainAttr = this.rainLines.geometry.getAttribute('position') as THREE.BufferAttribute;
     const arr = rainAttr.array as Float32Array;
-    for (let i = 0; i < arr.length; i += 3) {
-      arr[i + 1] -= 19 * dt;
-      if (arr[i + 1] < 0) arr[i + 1] = 20;
+    const rainSpeed = 16 + this.weatherIntensity * 14;
+    for (let i = 0; i < arr.length; i += 6) {
+      const len = arr[i + 1] - arr[i + 4];
+      arr[i + 1] -= rainSpeed * dt;
+      arr[i + 4] -= rainSpeed * dt;
+      if (arr[i + 1] < 0) {
+        arr[i + 1] = 19;
+        arr[i + 4] = 19 - len;
+      }
     }
     rainAttr.needsUpdate = true;
 
@@ -3350,7 +4129,54 @@ export class SceneManager {
     let sprinting = false;
     let strafeInput = 0;
 
-    if (!this.isHiding && !this.downed && !this.isModalOpen()) {
+    if (this.isSpirit) {
+      // Haunted Spectator Spirit glides freely through fog and walls to scout for friends!
+      const fInput = (this.keysPressed['KeyW'] ? 1 : 0) - (this.keysPressed['KeyS'] ? 1 : 0);
+      const rInput = (this.keysPressed['KeyD'] ? 1 : 0) - (this.keysPressed['KeyA'] ? 1 : 0);
+      if (fInput !== 0 || rInput !== 0) {
+        _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+        _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+        _moveDir.set(0, 0, 0).addScaledVector(_forward, fInput).addScaledVector(_right, rInput).normalize();
+        this.playerPos.x += _moveDir.x * 7.2 * dt;
+        this.playerPos.z += _moveDir.z * 7.2 * dt;
+      }
+      if (this.spiritCooldown > 0) this.spiritCooldown = Math.max(0, this.spiritCooldown - dt);
+    } else if (this.isPossessed) {
+      // Brief 3s possession hijack: slowly forces player forward toward the group!
+      this.possessionTimer -= dt;
+      _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const nx = this.playerPos.x + _forward.x * 2.4 * dt;
+      const nz = this.playerPos.z + _forward.z * 2.4 * dt;
+      if (!this.collidesAt(nx, this.playerPos.z, 0.42)) this.playerPos.x = nx;
+      if (!this.collidesAt(this.playerPos.x, nz, 0.42)) this.playerPos.z = nz;
+      this.cameraShake = Math.max(this.cameraShake, 0.25);
+      if (this.possessionTimer <= 0) this.isPossessed = false;
+    } else if (this.downed && !this.isModalOpen()) {
+      // Downed crawl + 45s bleedout into Haunted Spectator Spirit!
+      this.downedTimeLeft = Math.max(0, this.downedTimeLeft - dt);
+      const fInput = (this.keysPressed['KeyW'] ? 1 : 0) - (this.keysPressed['KeyS'] ? 1 : 0);
+      const rInput = (this.keysPressed['KeyD'] ? 1 : 0) - (this.keysPressed['KeyA'] ? 1 : 0);
+      if (fInput !== 0 || rInput !== 0) {
+        _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+        _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+        _moveDir.set(0, 0, 0).addScaledVector(_forward, fInput).addScaledVector(_right, rInput).normalize();
+        const nx = this.playerPos.x + _moveDir.x * 0.95 * dt;
+        const nz = this.playerPos.z + _moveDir.z * 0.95 * dt;
+        if (!this.collidesAt(nx, this.playerPos.z, 0.42)) this.playerPos.x = nx;
+        if (!this.collidesAt(this.playerPos.x, nz, 0.42)) this.playerPos.z = nz;
+      }
+      if (this.downedTimeLeft <= 0 && !this.isSpirit) {
+        this.isSpirit = true;
+        this.flashlightOn = false;
+        this.callbacks.onStorySubtitle({
+          id: `spirit-${Date.now()}`,
+          speaker: 'Haunted Spirit',
+          text: 'Your body fell to the fog. Glide freely and press [SPACE] every 20s to chime and warn your squad.',
+          style: 'narrative',
+          durationMs: 5500,
+        });
+      }
+    } else if (!this.isHiding && !this.downed && !this.isModalOpen()) {
       const fInput = (this.keysPressed['KeyW'] ? 1 : 0) - (this.keysPressed['KeyS'] ? 1 : 0);
       const rInput = (this.keysPressed['KeyD'] ? 1 : 0) - (this.keysPressed['KeyA'] ? 1 : 0);
       strafeInput = rInput;
@@ -3368,6 +4194,24 @@ export class SceneManager {
         if (!this.collidesAt(nextX, this.playerPos.z, 0.42)) this.playerPos.x = nextX;
         if (!this.collidesAt(this.playerPos.x, nextZ, 0.42)) this.playerPos.z = nextZ;
 
+        // Creaky floorboard & broken glass hazards (crouching C crosses safely!)
+        if (!this.isCrouching && this.creakCooldown <= 0 && indoors) {
+          for (const h of this.floorHazards) {
+            if (h.floor === this.currentFloor && Math.hypot(this.playerPos.x - h.x, this.playerPos.z - h.z) < h.r) {
+              this.creakCooldown = 2.8;
+              this.creakAlertTimer = 1.6;
+              noiseLevel = 1.0;
+              this.audio.playCreakHazard(h.isGlass);
+              this.entities.forEach((ent) => {
+                if (ent.active && Math.hypot(ent.group.position.x - this.playerPos.x, ent.group.position.z - this.playerPos.z) < 26) {
+                  ent.forceInvestigate(this.playerPos, 7.5);
+                }
+              });
+              break;
+            }
+          }
+        }
+
         this.headBobPhase += dt * (sprinting ? 11.5 : this.isCrouching ? 5.2 : 8.0);
         this.footstepAcc += dt * (sprinting ? 2.8 : this.isCrouching ? 1.2 : 1.9);
         if (this.footstepAcc >= 1) {
@@ -3381,6 +4225,29 @@ export class SceneManager {
                 : 'asphalt';
           this.audio.playFootstep(indoors, sprinting, this.isCrouching, surface);
         }
+      }
+    }
+    if (this.creakCooldown > 0) this.creakCooldown = Math.max(0, this.creakCooldown - dt);
+    if (this.creakAlertTimer > 0) this.creakAlertTimer = Math.max(0, this.creakAlertTimer - dt);
+    if (this.polaroidFlashAlpha > 0) this.polaroidFlashAlpha = Math.max(0, this.polaroidFlashAlpha - dt * 2.8);
+    if (this.oracionRevealTimer > 0) {
+      this.oracionRevealTimer = Math.max(0, this.oracionRevealTimer - dt);
+      if (this.oracionRevealTimer <= 0) this.oracionClueMeshes.forEach((m) => (m.visible = false));
+    }
+    this.spiritBeaconMeshes.forEach((b) => {
+      if (b.timer > 0) {
+        b.timer -= dt;
+        const s = 1 + (4.5 - b.timer) * 0.45;
+        b.mesh.scale.setScalar(s);
+        if (b.timer <= 0) b.mesh.visible = false;
+      }
+    });
+    if (this.radioActive) {
+      this.radioBattery = Math.max(0, this.radioBattery - 4.2 * dt);
+      if (this.radioBattery <= 0) {
+        this.radioActive = false;
+        this.audio.setRadioStatic(false);
+        this.audio.playRadioBeep(false);
       }
     }
 
@@ -3555,7 +4422,8 @@ export class SceneManager {
       }
     }
 
-    const playerVisible = !this.isHiding && !inTallGrass && !this.downed;
+    const playerVisible = !this.isHiding && !inTallGrass && !this.downed && !this.isSpirit;
+    if (this.gaseraOn && this.hasGasera) noiseLevel = Math.max(noiseLevel, 0.72);
     let closestEntityDist = 999;
     let silenceCue = false;
 
@@ -3656,19 +4524,77 @@ export class SceneManager {
       this.callbacks.onSanityCollapsed();
     }
 
-    // Flashlight with physical rotational sway/lag behind camera look direction
+    // Real flashlight battery depletion + low-battery orange flicker + Gasera kerosene lamp glow
+    if (this.flashlightOn && !this.isHiding && !this.isSpirit) {
+      this.batteryLevel = Math.max(0, this.batteryLevel - 0.55 * dt);
+      if (this.batteryLevel <= 0) {
+        this.flashlightOn = false;
+        this.audio.playFlashlightClick(false);
+      }
+    }
     _flashQuat.slerp(this.camera.quaternion, Math.min(1, dt * 10.5));
     _flashDir.set(0, 0, -1).applyQuaternion(_flashQuat).normalize();
     this.flashlight.position.copy(this.camera.position);
     this.flashlightTarget.position.copy(this.camera.position).addScaledVector(_flashDir, 8);
-    if (this.flashlightOn && !this.isHiding) {
-      this.flashlight.intensity = 12.2 * (dangerLevel > 0.6 && Math.sin(this.elapsed * 38) > 0.62 ? 0.22 : 1.0);
+    if (this.gaseraOn && this.hasGasera && !this.isHiding && !this.isSpirit) {
+      // Brass Gasera provides wider warm kerosene light (attracts entities from farther!)
+      this.flashlight.color.setHex(0xffb25e);
+      this.flashlight.angle = Math.PI * 0.42;
+      this.flashlight.intensity = 9.5 + Math.sin(this.elapsed * 14) * 1.1;
+      this.flashlightCone.visible = false;
+    } else if (this.flashlightOn && !this.isHiding && !this.isSpirit && this.batteryLevel > 0) {
+      const lowBat = this.batteryLevel < 20;
+      const dim = lowBat ? 0.35 + (this.batteryLevel / 20) * 0.65 : 1.0;
+      const flicker =
+        (dangerLevel > 0.6 && Math.sin(this.elapsed * 38) > 0.62) ||
+        (lowBat && Math.sin(this.elapsed * 29) > 0.72)
+          ? 0.22
+          : 1.0;
+      this.flashlight.color.setHex(lowBat ? 0xffae52 : 0xfff1dc);
+      this.flashlight.angle = Math.PI * 0.25;
+      this.flashlight.intensity = 12.2 * dim * flicker;
       this.flashlightCone.visible = true;
       this.flashlightCone.position.copy(this.camera.position).addScaledVector(_flashDir, 0.32);
       this.flashlightCone.quaternion.copy(_flashQuat);
     } else {
       this.flashlight.intensity = 0;
       this.flashlightCone.visible = false;
+    }
+
+    // Dynamic Event Director & Mimic Audio Call (host-authoritative pacing)
+    if (this.isAuthoritative && !this.progress?.dawnBreaking) {
+      if (dangerLevel > 0.55) {
+        this.directorCalmTimer = 0;
+        this.directorCooldown = 35;
+      } else {
+        if (this.directorCooldown > 0) this.directorCooldown -= dt;
+        else {
+          this.directorCalmTimer += dt;
+          if (this.directorCalmTimer > 60) {
+            this.directorCalmTimer = 0;
+            this.directorCooldown = 38;
+            this.mimicCallTimer = 0;
+          }
+        }
+      }
+      if ((this.progress?.totalPlayers ?? 1) > 1) {
+        this.mimicCallTimer -= dt;
+        if (this.mimicCallTimer <= 0) {
+          this.mimicCallTimer = 55 + Math.random() * 40;
+          const lines = ['Dito, tara!', 'Help me...!', 'Nandito ako...', 'Come look at this...'];
+          const line = lines[Math.floor(Math.random() * lines.length)];
+          const angle = this.yaw + Math.PI * (0.65 + Math.random() * 0.7);
+          const mx = this.playerPos.x + Math.sin(angle) * 14;
+          const mz = this.playerPos.z + Math.cos(angle) * 14;
+          this.callbacks.onMimicCallTriggered?.(mx, this.playerPos.y, mz, line);
+        }
+      }
+    }
+
+    // Periodic sanity sample for Ending Screen "Most Scared" stat
+    if (now - this.lastStatSampleAt > 8000 && !this.isSpirit) {
+      this.lastStatSampleAt = now;
+      this.callbacks.onStatDelta?.({ sanitySample: Math.round(this.sanity) });
     }
 
     // Remote Roblox-style Filipino teammate avatars
@@ -3681,13 +4607,17 @@ export class SceneManager {
       const yd = ((av.state.yaw - av.group.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
       av.group.rotation.y += yd * Math.min(1, dt * 14);
       av.group.visible = !av.state.isHiding; // keep downed teammates visible so friends can revive!
+      if (av.state.isSpirit) {
+        av.group.position.y += 0.35 + Math.sin(this.elapsed * 2.4) * 0.12;
+      }
+      this.updateRemoteVoiceSpatial(av.state.id, av.group.position, Boolean(av.state.radioActive));
       av.rig.updateAnimation({
         dt,
         elapsed: this.elapsed,
         horizontalSpeed: dt > 0.001 ? Math.hypot(av.group.position.x - px, av.group.position.z - pz) / dt : 0,
-        isCrouching: av.state.isCrouching,
-        flashlightOn: av.state.flashlightOn,
-        alive: av.state.alive,
+        isCrouching: av.state.isCrouching || Boolean(av.state.isDowned),
+        flashlightOn: av.state.flashlightOn && !av.state.isSpirit,
+        alive: av.state.alive && !av.state.isSpirit,
         yaw: av.group.rotation.y,
         pitch: av.state.pitch,
       });
@@ -3731,8 +4661,8 @@ export class SceneManager {
       this.callbacks.onFogTimerTick(this.progress.fogTimerSeconds - 1);
     }
 
-    // Throttled transform sync (20Hz instead of every frame!)
-    if (now - this.lastTransformEmit > 50) {
+    // Throttled transform sync (20Hz, co-op multiplayer ONLY — zero traffic in Solo Mode!)
+    if ((this.progress?.totalPlayers ?? 1) > 1 && now - this.lastTransformEmit > 50) {
       this.lastTransformEmit = now;
       this.callbacks.onLocalPlayerTransform({
         x: this.playerPos.x,
@@ -3743,7 +4673,14 @@ export class SceneManager {
         flashlightOn: this.flashlightOn,
         isCrouching: this.isCrouching,
         isHiding: this.isHiding,
-        alive: !this.downed,
+        alive: !this.downed && !this.isSpirit,
+        isDowned: this.downed && !this.isSpirit,
+        downedTimeLeft: this.downedTimeLeft,
+        isSpirit: this.isSpirit,
+        isPossessed: this.isPossessed,
+        radioActive: this.radioActive,
+        gaseraOn: this.gaseraOn,
+        batteryLevel: this.batteryLevel,
       });
     }
 
@@ -3788,6 +4725,21 @@ export class SceneManager {
         generatorHoldProgress: this.generatorHoldProgress,
         brazierHoldProgress: this.brazierHoldProgress,
         activeSealsCount: this.countActiveSeals(),
+        batteryLevel: this.batteryLevel,
+        batteriesHeld: this.batteriesHeld,
+        hasGasera: this.hasGasera,
+        gaseraOn: this.gaseraOn,
+        hasPolaroid: this.hasPolaroid,
+        polaroidFilm: this.polaroidFilm,
+        polaroidFlashAlpha: this.polaroidFlashAlpha,
+        radioActive: this.radioActive,
+        radioBattery: this.radioBattery,
+        isSpirit: this.isSpirit,
+        spiritCooldown: this.spiritCooldown,
+        downedTimeLeft: this.downedTimeLeft,
+        isPossessed: this.isPossessed,
+        weatherIntensity: this.weatherIntensity,
+        creakAlert: this.creakAlertTimer > 0,
         screenMarkers: this.computeScreenMarkers(),
       });
     }
@@ -3950,8 +4902,22 @@ export class SceneManager {
     this.sanity = Math.max(0, this.sanity - 37);
     this.grabsRemaining = Math.max(0, this.grabsRemaining - 1);
     this.audio.playJumpscare(entity);
+    // Brief 3s possession hijack scare in Chapters 4–8 when caught isolated at low sanity!
+    if (
+      entity === 'kaperosa' &&
+      this.progress &&
+      this.progress.chapter >= 4 &&
+      this.isIsolated &&
+      this.sanity < 45 &&
+      !this.downed
+    ) {
+      this.isPossessed = true;
+      this.possessionTimer = 3.0;
+    }
     if (this.sanity <= 0 || this.grabsRemaining <= 0) {
       this.downed = true;
+      this.downedTimeLeft = 45;
+      this.callbacks.onStatDelta?.({ timesDowned: 1 });
       this.callbacks.onLocalDowned();
     }
   }

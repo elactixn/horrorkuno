@@ -121,6 +121,21 @@ export class FolkloreEntity {
     this.group.visible = false;
   }
 
+  public stun(duration = 2.5): void {
+    if (!this.active) return;
+    this.behavior = 'stunned';
+    this.pauseTimer = Math.max(this.pauseTimer, duration);
+    this.velocity.set(0, 0, 0);
+    this.currentSpeed = 0;
+  }
+
+  public forceInvestigate(target: THREE.Vector3, duration = 7.0): void {
+    if (!this.active || this.behavior === 'stunned' || this.behavior === 'chase') return;
+    this.behavior = 'investigate';
+    this.investigateTarget = target.clone();
+    this.investigateTimer = Math.max(this.investigateTimer, duration);
+  }
+
   public applySyncState(sync: EntitySyncState): void {
     this.active = sync.active;
     this.group.visible = sync.active;
