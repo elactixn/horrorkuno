@@ -6,6 +6,7 @@ import type {
   EntitySyncState,
   EntityType,
   HudSnapshot,
+  NpcId,
   PingMarker,
   RemotePlayerState,
   ScreenMarker,
@@ -13,7 +14,7 @@ import type {
   WorldActionPayload,
   WorldProgressState,
 } from './types';
-import { getEntityWhisperSubtitle, getStoryBeatSubtitle, STORY_NOTES } from './DialogueData';
+import { getEntityWhisperSubtitle, getStoryBeatSubtitle, NPC_DEFINITIONS, STORY_NOTES } from './DialogueData';
 import { buildRobloxFilipinoAvatar, type RobloxAvatarRig } from './PlayerAvatar';
 import { AudioEngine } from './AudioEngine';
 import { createProceduralTextures, disposeTextures, type GameTextureSet } from './ProceduralTextures';
@@ -71,7 +72,9 @@ interface InteractableNode {
     | 'decoy_relic'
     | 'battery'
     | 'gasera'
-    | 'polaroid';
+    | 'polaroid'
+    | 'elena_locket'
+    | 'npc';
   floor: FloorLevel;
   label: string;
   subtext: string;
@@ -79,6 +82,7 @@ interface InteractableNode {
   radius: number;
   mesh: THREE.Object3D;
   isFake?: boolean;
+  npcId?: NpcId;
   diaryEntry?: DiaryEntry;
   hidePos?: THREE.Vector3;
   exitPos?: THREE.Vector3;
@@ -118,6 +122,7 @@ export interface SceneManagerCallbacks {
   onSpiritPingCreated?: (x: number, y: number, z: number) => void;
   onMimicCallTriggered?: (x: number, y: number, z: number, line: string) => void;
   onStatDelta?: (delta: { revives?: number; cluesFound?: number; sanitySample?: number; timesDowned?: number }) => void;
+  onChapelComplete?: () => void;
   onSanityCollapsed: () => void;
   onPauseRequested: () => void;
 }
@@ -244,6 +249,7 @@ export class SceneManager {
 
   // Modals & Hold-to-Interact
   private activeDiary: DiaryEntry | null = null;
+  private activeNpcId: NpcId | null = null;
   private studyLockOpen = false;
   private trapdoorLockOpen = false;
   private brazierChoiceOpen = false;
@@ -299,6 +305,8 @@ export class SceneManager {
   private generatorHoldProgress = 0;
   private brazierHoldProgress = 0;
   private chapelHoldoutBellAcc = 0;
+  private chapelBellTolls = 0;
+  private wellAnimTimer = 0;
   private lastIsolationCheck = 0;
   private isIsolated = false;
   private sealMeshes: Record<string, THREE.Mesh> = {};
@@ -352,6 +360,8 @@ export class SceneManager {
   private chapelKeyNode!: InteractableNode;
   private wellBucketMesh!: THREE.Mesh;
   private fuelCanNode!: InteractableNode;
+  private locketNode!: InteractableNode;
+  private npcRigs: { id: NpcId; node: InteractableNode; rig: RobloxAvatarRig }[] = [];
   private frontDoorLeft!: THREE.Group;
   private frontDoorRight!: THREE.Group;
   private stairGateMesh!: THREE.Mesh;
@@ -665,6 +675,7 @@ export class SceneManager {
     this.buildVolumetricLightShaftsAndMist();
     this.buildCollectiblesAndNotes();
     this.buildCoopGatesAndScaledItems();
+    this.buildInteractiveNpcs();
   }
 
   /**
@@ -1691,41 +1702,62 @@ export class SceneManager {
       consumed: true,
     };
 
-    // 3. Dry Well Courtyard (East: 13.2, 0, 22.8)
+    // 3. Dry Well Courtyard (East: 13.2, 0, 22.8) — generous 3.0m radius around well + raised rim
+    const wellGroup = new THREE.Group();
     const wellRing = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.15, 1.25, 1.0, 12),
+      new THREE.CylinderGeometry(1.15, 1.25, 1.0, 14),
       stoneMat
     );
     wellRing.position.set(13.2, 0.5, 22.8);
+    const wellCap = new THREE.Mesh(
+      new THREE.TorusGeometry(1.16, 0.14, 8, 16),
+      stoneMat
+    );
+    wellCap.rotation.x = Math.PI / 2;
+    wellCap.position.set(13.2, 1.0, 22.8);
+    const wellPostL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.5, 0.14), woodMat);
+    wellPostL.position.set(12.15, 1.65, 22.8);
+    const wellPostR = wellPostL.clone();
+    wellPostR.position.x = 14.25;
+    const wellCrossbar = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.14, 0.14), woodMat);
+    wellCrossbar.position.set(13.2, 2.38, 22.8);
+    const wellRoof = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.1, 1.35), yeroMat);
+    wellRoof.position.set(13.2, 2.55, 22.8);
+    wellRoof.rotation.x = 0.12;
     this.wellBucketMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.28, 0.22, 0.36, 10),
       yeroMat
     );
     this.wellBucketMesh.position.set(13.2, 1.65, 22.8);
-    this.scene.add(wellRing, this.wellBucketMesh);
-    this.addCollider('dry_well', 'exterior', 13.2, 22.8, 2.3, 2.3);
+    wellGroup.add(wellRing, wellCap, wellPostL, wellPostR, wellCrossbar, wellRoof, this.wellBucketMesh);
+    this.scene.add(wellGroup);
+    this.addCollider('dry_well', 'exterior', 13.2, 22.8, 2.2, 2.2);
 
     this.interactables.push({
       id: 'well_winch',
       kind: 'well_winch',
       floor: 'exterior',
-      label: 'Hold [E] to Lower Dry Well Bucket',
-      subtext: 'Requires Outpost Key to unlock winch',
-      position: new THREE.Vector3(11.6, 1.0, 22.8),
-      radius: 2.8,
+      label: 'Lower Well Bucket',
+      subtext: 'Pull up the rusted bucket from the cold shaft',
+      position: new THREE.Vector3(13.2, 1.0, 22.8),
+      radius: 3.0,
       mesh: wellRing,
     });
 
-    // Generator Fuel Can (appears after bucket lowered!)
+    // Generator Fuel Can (appears flush on the well ledge after bucket rises!)
     const fuelGroup = new THREE.Group();
-    fuelGroup.position.set(11.6, 0.55, 22.8);
-    fuelGroup.add(
-      new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.44, 0.22),
-        new THREE.MeshStandardMaterial({ color: 0x7c201b, roughness: 0.6, metalness: 0.35 })
-      ),
-      makeGlowHalo(0xd97706, 0.4)
+    fuelGroup.position.set(12.25, 1.0, 22.8);
+    const jerryCan = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.44, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x7c201b, roughness: 0.6, metalness: 0.35 })
     );
+    const jerryCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.05, 0.08, 8),
+      new THREE.MeshStandardMaterial({ color: 0x262320, roughness: 0.45, metalness: 0.8 })
+    );
+    jerryCap.position.set(0.07, 0.26, 0);
+    fuelGroup.add(jerryCan, jerryCap, makeGlowHalo(0xd97706, 0.38));
+    groundToSurface(fuelGroup, 1.12);
     fuelGroup.visible = false;
     this.scene.add(fuelGroup);
     this.fuelCanNode = {
@@ -1734,12 +1766,42 @@ export class SceneManager {
       floor: 'exterior',
       label: 'Take Generator Fuel Can',
       subtext: 'Pulled up from the cold mud at the bottom of the well',
-      position: new THREE.Vector3(11.6, 0.85, 22.8),
-      radius: 2.6,
+      position: new THREE.Vector3(12.25, 1.2, 22.8),
+      radius: 3.0,
       mesh: fuelGroup,
       hiddenUntilUnlocked: true,
     };
     this.interactables.push(this.fuelCanNode);
+
+    // Elena's Tarnished Locket (appears flush beside the Fuel Can on the well ledge!)
+    const locketGroup = new THREE.Group();
+    locketGroup.position.set(13.2, 1.12, 23.9);
+    const locketRim = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.11, 0.04, 14),
+      new THREE.MeshStandardMaterial({ color: 0x9c824c, roughness: 0.42, metalness: 0.82 })
+    );
+    const locketChain = new THREE.Mesh(
+      new THREE.TorusGeometry(0.13, 0.012, 6, 14),
+      new THREE.MeshStandardMaterial({ color: 0x73623e, roughness: 0.5, metalness: 0.78 })
+    );
+    locketChain.rotation.x = Math.PI / 2;
+    locketChain.position.z = -0.09;
+    locketGroup.add(locketRim, locketChain, makeGlowHalo(0xd4a038, 0.3));
+    groundToSurface(locketGroup, 1.12);
+    locketGroup.visible = false;
+    this.scene.add(locketGroup);
+    this.locketNode = {
+      id: 'elena_locket',
+      kind: 'elena_locket',
+      floor: 'exterior',
+      label: "Take Elena's Tarnished Locket",
+      subtext: 'Recovered from the dry well bucket — engraved 1924',
+      position: new THREE.Vector3(13.2, 1.16, 23.9),
+      radius: 3.0,
+      mesh: locketGroup,
+      hiddenUntilUnlocked: true,
+    };
+    this.interactables.push(this.locketNode);
 
     // 4. Tool Shed (West: -12.5, 0, 19.5)
     const ts = new THREE.Group();
@@ -1816,22 +1878,169 @@ export class SceneManager {
     uSlabS.position.set(3.1, 4.1, 7.75);
     this.scene.add(uSlabW, uSlabE, uSlabN, uSlabS);
 
-    // Roof above second floor
-    const hipRoof = new THREE.Mesh(new THREE.ConeGeometry(22.5, 5.2, 4), roofMat);
-    hipRoof.position.set(0, 10.6, 0);
+    // Pitched overhanging corrugated galvanized tin roof with dark wooden eaves, gutters & weathered rust
+    const roofGroup = new THREE.Group();
+    const hipRoof = new THREE.Mesh(new THREE.ConeGeometry(23.8, 5.4, 4), roofMat);
+    hipRoof.position.set(0, 10.95, 0);
     hipRoof.rotation.y = Math.PI / 4;
-    this.scene.add(hipRoof);
+    hipRoof.castShadow = !this.isSoftwareGl;
+    roofGroup.add(hipRoof);
+    // Wooden eaves fascia & dark rainwater gutters around overhanging roof perimeter
+    const eaveMat = new THREE.MeshStandardMaterial({ color: 0x201610, roughness: 0.9 });
+    const gutterMat = new THREE.MeshStandardMaterial({ color: 0x3a2e26, roughness: 0.78, metalness: 0.55 });
+    const eaveF = new THREE.Mesh(new THREE.BoxGeometry(31.4, 0.34, 0.28), eaveMat);
+    eaveF.position.set(0, 8.22, 15.6);
+    const eaveB = eaveF.clone();
+    eaveB.position.z = -15.6;
+    const eaveL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 31.4), eaveMat);
+    eaveL.position.set(-15.6, 8.22, 0);
+    const eaveR = eaveL.clone();
+    eaveR.position.x = 15.6;
+    const gutterF = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 31.6, 8), gutterMat);
+    gutterF.rotation.z = Math.PI / 2;
+    gutterF.position.set(0, 8.05, 15.72);
+    const gutterB = gutterF.clone();
+    gutterB.position.z = -15.72;
+    roofGroup.add(eaveF, eaveB, eaveL, eaveR, gutterF, gutterB);
+    this.scene.add(roofGroup);
 
-    // Glowing Red Capiz Windows
-    [-9.5, -4.8, 4.8, 9.5].forEach((cx) => {
-      const uWin = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.0, 0.2), capizMat);
-      uWin.position.set(cx, 6.0, 14.05);
-      const lWin = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.0, 0.25), capizMat);
-      lWin.position.set(cx, 2.25, 14.08);
-      this.scene.add(uWin, lWin);
+    // Architectural Exterior Facade: overhanging 2nd-floor narra skirt, carved corbels, mullioned capiz & ventanillas
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xb68a3e, roughness: 0.38, metalness: 0.85 });
+    const mossMat = new THREE.MeshStandardMaterial({ color: 0x273222, roughness: 0.95 });
+    const capizAmberMat = new THREE.MeshStandardMaterial({
+      map: this.textures.capizRed,
+      color: 0xd9a268,
+      emissive: 0x994c14,
+      emissiveIntensity: 0.72,
+      roughness: 0.42,
+    });
+    const frameDarkMat = new THREE.MeshStandardMaterial({ color: 0x1d140f, roughness: 0.86 });
+
+    // Overhanging 2nd-floor dark narra sill band projecting slightly outward (+0.52m) over carved wooden corbels
+    const overhangF = new THREE.Mesh(new THREE.BoxGeometry(27.2, 0.38, 1.05), narraMat);
+    overhangF.position.set(0, 4.18, 14.32);
+    const overhangL = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.38, 29.2), narraMat);
+    overhangL.position.set(-13.32, 4.18, 0);
+    const overhangR = overhangL.clone();
+    overhangR.position.x = 13.32;
+    this.scene.add(overhangF, overhangL, overhangR);
+
+    for (let cx = -12; cx <= 12; cx += 2.4) {
+      const corbel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.52, 0.62), frameDarkMat);
+      corbel.position.set(cx, 3.74, 14.42);
+      const corbelStep = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.28, 0.38), frameDarkMat);
+      corbelStep.position.set(cx, 3.38, 14.28);
+      this.scene.add(corbel, corbelStep);
+    }
+
+    // Ground-floor mossy adobe mortar pilasters & damp stone skirt
+    [-12.6, -7.2, -2.5, 2.5, 7.2, 12.6].forEach((px) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.68, 4.05, 0.34), stoneMat);
+      pil.position.set(px, 2.02, 14.32);
+      const moss = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.42, 0.38), mossMat);
+      moss.position.set(px, 0.21, 14.36);
+      this.scene.add(pil, moss);
     });
 
-    // Motionless Elena silhouette behind 2nd-floor capiz window (revealed on Generator Start!)
+    // Arched zaguan carriage doorway frame + brass knockers + stone steps
+    const archTop = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.3, 8, 16, Math.PI), stoneMat);
+    archTop.position.set(0, 3.25, 14.32);
+    const keystone = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.72, 0.42), stoneMat);
+    keystone.position.set(0, 5.15, 14.38);
+    this.scene.add(archTop, keystone);
+    [-0.42, 0.42].forEach((kx) => {
+      const knocker = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 6, 12), brassMat);
+      knocker.position.set(kx, 1.52, 14.16);
+      this.scene.add(knocker);
+    });
+    // Stone front steps + hanging wrought-iron porch lantern
+    for (let s = 0; s < 3; s++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(5.2 - s * 0.4, 0.16, 0.55), stoneMat);
+      step.position.set(0, 0.08 + (2 - s) * 0.14, 14.65 + s * 0.52);
+      step.receiveShadow = true;
+      this.scene.add(step);
+    }
+    const porchChain = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.55, 6), ironMat);
+    porchChain.position.set(0, 3.68, 14.95);
+    const porchCage = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.14, 0.34, 6, 1, true),
+      ironMat
+    );
+    porchCage.position.set(0, 3.28, 14.95);
+    const porchBulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffc66e })
+    );
+    porchBulb.position.set(0, 3.28, 14.95);
+    const porchHalo = makeGlowHalo(0xffb454, 0.95);
+    porchHalo.position.set(0, 3.24, 14.95);
+    this.scene.add(porchChain, porchCage, porchBulb, porchHalo);
+
+    // Wraparound 2nd-floor wooden balcony railing on front overhang
+    const balRail = new THREE.Mesh(new THREE.BoxGeometry(26.6, 0.12, 0.14), frameDarkMat);
+    balRail.position.set(0, 5.2, 14.78);
+    this.scene.add(balRail);
+    for (let bx = -13; bx <= 13; bx += 0.9) {
+      const baluster = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.92, 0.08), frameDarkMat);
+      baluster.position.set(bx, 4.74, 14.78);
+      this.scene.add(baluster);
+    }
+
+    // Flanking sampaguita / fern stone planters on front steps
+    const fernMat = new THREE.MeshStandardMaterial({ color: 0x243b22, roughness: 0.9 });
+    const whitePetalMat = new THREE.MeshStandardMaterial({ color: 0xe6e1d3, roughness: 0.72 });
+    [-3.1, 3.1].forEach((px) => {
+      const pot = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.56, 0.75), stoneMat);
+      pot.position.set(px, 0.28, 15.1);
+      this.scene.add(pot);
+      for (let f = 0; f < 5; f++) {
+        const ang = (f / 5) * Math.PI * 2;
+        const frond = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.72, 5), fernMat);
+        frond.position.set(px + Math.cos(ang) * 0.16, 0.76, 15.1 + Math.sin(ang) * 0.16);
+        frond.rotation.z = Math.cos(ang) * -0.55;
+        frond.rotation.x = Math.sin(ang) * 0.55;
+        this.scene.add(frond);
+      }
+      for (let fl = 0; fl < 3; fl++) {
+        const blossom = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 6), whitePetalMat);
+        blossom.position.set(px + (fl - 1) * 0.16, 0.88 + (fl % 2) * 0.1, 15.22);
+        this.scene.add(blossom);
+      }
+    });
+
+    // Mullioned Sliding Capiz Windows (2nd floor: warm amber/crimson mix) & Iron-Grilled Ventanillas (ground floor)
+    [-9.5, -4.8, 4.8, 9.5].forEach((cx, idx) => {
+      const wMat = idx === 2 ? capizMat : capizAmberMat;
+      const uFrame = new THREE.Mesh(new THREE.BoxGeometry(3.05, 2.2, 0.26), frameDarkMat);
+      uFrame.position.set(cx, 6.08, 14.34);
+      const uWin = new THREE.Mesh(new THREE.BoxGeometry(2.75, 1.9, 0.16), wMat);
+      uWin.position.set(cx, 6.08, 14.42);
+      this.scene.add(uFrame, uWin);
+      // Dark sliding window mullions grid
+      [-0.68, 0, 0.68].forEach((mx) => {
+        const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.94, 0.08), frameDarkMat);
+        vBar.position.set(cx + mx, 6.08, 14.51);
+        this.scene.add(vBar);
+      });
+      [-0.45, 0.45].forEach((my) => {
+        const hBar = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.07, 0.08), frameDarkMat);
+        hBar.position.set(cx, 6.08 + my, 14.51);
+        this.scene.add(hBar);
+      });
+      // Ground-floor iron-grilled ventanilla window with timber sill
+      const lFrame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.65, 0.28), stoneMat);
+      lFrame.position.set(cx, 2.22, 14.28);
+      const lGlass = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.32, 0.14), wMat);
+      lGlass.position.set(cx, 2.22, 14.36);
+      this.scene.add(lFrame, lGlass);
+      for (let gx = -0.75; gx <= 0.75; gx += 0.3) {
+        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.36, 6), ironMat);
+        bar.position.set(cx + gx, 2.22, 14.48);
+        this.scene.add(bar);
+      }
+    });
+
+    // Motionless Elena silhouette behind 2nd-floor red capiz window (revealed on Generator Start!)
     this.upstairsElenaSilhouette = new THREE.Group();
     const silMat = new THREE.MeshStandardMaterial({ color: 0x090808, roughness: 0.95 });
     const st = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.3, 1.05, 8), silMat);
@@ -1840,7 +2049,7 @@ export class SceneManager {
     sh.position.y = 1.22;
     sh.rotation.z = 0.48;
     this.upstairsElenaSilhouette.add(st, sh);
-    this.upstairsElenaSilhouette.position.set(4.8, 5.0, 14.18);
+    this.upstairsElenaSilhouette.position.set(4.8, 5.1, 14.62);
     this.upstairsElenaSilhouette.visible = false;
     this.scene.add(this.upstairsElenaSilhouette);
 
@@ -2680,6 +2889,42 @@ export class SceneManager {
     });
   }
 
+  private buildInteractiveNpcs(): void {
+    const spots: { id: NpcId; pos: [number, number, number]; yaw: number; startVisible: boolean }[] = [
+      { id: 'mang_ernesto', pos: [10.4, 0, 33.8], yaw: Math.PI / 2, startVisible: true },
+      { id: 'aling_pilar', pos: [-11.4, 0, 30.8], yaw: -Math.PI / 2, startVisible: false },
+      { id: 'lola_soling', pos: [-1.8, 0, -64.0], yaw: 0, startVisible: false },
+    ];
+    this.npcRigs = [];
+    spots.forEach((sp) => {
+      const def = NPC_DEFINITIONS[sp.id];
+      const rig = buildRobloxFilipinoAvatar(def.avatarPreset);
+      rig.group.position.set(sp.pos[0], sp.pos[1], sp.pos[2]);
+      rig.group.rotation.y = sp.yaw;
+      rig.flashlightLight.intensity = 0;
+      const halo = makeGlowHalo(0xd99b52, 0.55);
+      halo.position.set(0, 0.04, 0);
+      rig.group.add(halo);
+      rig.group.visible = sp.startVisible;
+      this.scene.add(rig.group);
+      this.scene.add(rig.flashlightTarget);
+
+      const node: InteractableNode = {
+        id: `npc_${sp.id}`,
+        kind: 'npc',
+        npcId: sp.id,
+        floor: 'exterior',
+        label: `Speak with ${def.name}`,
+        subtext: def.role,
+        position: new THREE.Vector3(sp.pos[0], 1.2, sp.pos[2]),
+        radius: 3.1,
+        mesh: rig.group,
+      };
+      this.interactables.push(node);
+      this.npcRigs.push({ id: sp.id, node, rig });
+    });
+  }
+
   private buildAtmosphereParticles(): void {
     // Crisp thin angled rain streaks using LineSegments (replaces flat blocky square Points!)
     const rainCount = this.isSoftwareGl ? 320 : 850;
@@ -2785,6 +3030,9 @@ export class SceneManager {
     this.generatorHoldProgress = 0;
     this.brazierHoldProgress = 0;
     this.chapelHoldoutBellAcc = 0;
+    this.chapelBellTolls = 0;
+    this.wellAnimTimer = 0;
+    this.activeNpcId = null;
     this.isIsolated = false;
     this.playing = true;
     this.paused = false;
@@ -2903,9 +3151,11 @@ export class SceneManager {
     this.playing = false;
     this.paused = false;
     this.activeDiary = null;
+    this.activeNpcId = null;
     this.studyLockOpen = false;
     this.trapdoorLockOpen = false;
     this.brazierChoiceOpen = false;
+    this.audio.stopChapelBell();
     this.releasePointerLock();
     this.clearRemoteAvatars();
   }
@@ -2922,6 +3172,16 @@ export class SceneManager {
   public closeDiary(): void {
     this.activeDiary = null;
     this.requestPointerLock();
+  }
+
+  public closeNpcModal(): void {
+    this.activeNpcId = null;
+    this.requestPointerLock();
+  }
+
+  public stopChapelBellLocal(): void {
+    this.audio.stopChapelBell();
+    this.chapelHoldoutBellAcc = 0;
   }
 
   public openJournal(entry: DiaryEntry): void {
@@ -3018,7 +3278,11 @@ export class SceneManager {
       if (it.id === 'matchbox' && progress.matchboxFound) { it.consumed = true; it.mesh.visible = false; }
       if (it.id === 'fuel_can') {
         it.consumed = progress.fuelCanFound;
-        it.mesh.visible = progress.wellBucketLowered && !progress.fuelCanFound;
+        it.mesh.visible = progress.wellBucketLowered && !progress.fuelCanFound && this.wellAnimTimer <= 0;
+      }
+      if (it.id === 'elena_locket') {
+        it.consumed = progress.tarnishedLocketFound;
+        it.mesh.visible = progress.wellBucketLowered && !progress.tarnishedLocketFound && this.wellAnimTimer <= 0;
       }
       if (it.id === 'crank_fuse' && progress.crankFuseFound) { it.consumed = true; it.mesh.visible = false; }
       if (it.id === 'brass_crest' && progress.brassCrestFound) { it.consumed = true; it.mesh.visible = false; }
@@ -3057,14 +3321,26 @@ export class SceneManager {
         this.chapelCandleFlames[i].visible = progress.chapelCandlesLit.includes(cid);
       }
     });
-    if (progress.chapelBellTriggered && (!prev || !prev.chapelBellTriggered)) {
+    if (progress.chapelBellTriggered && !progress.chapelBellCompleted && (!prev || !prev.chapelBellTriggered)) {
+      this.chapelBellTolls = 1;
+      this.chapelHoldoutBellAcc = 0;
       this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
       this.chapelLight.color.setHex(0x991b1b);
       this.chapelCandleFlames.forEach((f) => (f.material as THREE.MeshBasicMaterial).color.setHex(0xdc2626));
     }
-    if (progress.chapelKeyFound && (!prev || !prev.chapelKeyFound)) {
+    if (progress.chapelBellCompleted && (!prev || !prev.chapelBellCompleted)) {
+      this.audio.stopChapelBell();
       this.chapelKeyNode.mesh.visible = true;
       this.audio.playMetalGateSlam3D({ x: -14.8, y: 1.5, z: 29.0 });
+    }
+    // NPC visibility rules
+    this.npcRigs.forEach((entry) => {
+      if (entry.id === 'mang_ernesto') entry.rig.group.visible = true;
+      else if (entry.id === 'aling_pilar') entry.rig.group.visible = progress.chapelBellCompleted;
+      else if (entry.id === 'lola_soling') entry.rig.group.visible = progress.chapter >= 8 || progress.baleteEntered;
+    });
+    if (progress.chapelKeyFound && (!prev || !prev.chapelKeyFound)) {
+      this.chapelKeyNode.mesh.visible = true;
     }
     if (progress.stairGateUnlocked && (!prev || !prev.stairGateUnlocked)) {
       this.audio.playMetalGateSlam3D({ x: 3.1, y: 1.5, z: 1.5 });
@@ -3078,6 +3354,7 @@ export class SceneManager {
     }
     if (progress.wellBucketLowered && (!prev || !prev.wellBucketLowered)) {
       this.audio.playWellSobbing();
+      this.wellAnimTimer = 2.5;
     }
     if (progress.archwayCut && (!prev || !prev.archwayCut)) {
       this.audio.playChainSnap();
@@ -3203,7 +3480,7 @@ export class SceneManager {
   // =========================================================================
 
   private isModalOpen(): boolean {
-    return Boolean(this.activeDiary || this.studyLockOpen || this.trapdoorLockOpen || this.brazierChoiceOpen);
+    return Boolean(this.activeDiary || this.activeNpcId || this.studyLockOpen || this.trapdoorLockOpen || this.brazierChoiceOpen);
   }
 
   private handleResize(): void {
@@ -3254,6 +3531,7 @@ export class SceneManager {
 
     if (e.code === 'Escape') {
       if (this.activeDiary) this.closeDiary();
+      else if (this.activeNpcId) this.closeNpcModal();
       else if (this.studyLockOpen) this.closeStudyLock();
       else if (this.trapdoorLockOpen) this.closeTrapdoorLock();
       else if (this.brazierChoiceOpen) this.closeBrazierChoice();
@@ -3269,7 +3547,7 @@ export class SceneManager {
       }
       return;
     }
-    if (this.studyLockOpen || this.trapdoorLockOpen || this.brazierChoiceOpen) return;
+    if (this.activeNpcId || this.studyLockOpen || this.trapdoorLockOpen || this.brazierChoiceOpen) return;
 
     // Aparador Spacebar heartbeat minigame check
     if (this.isHiding && this.heartbeatGameActive && e.code === 'Space' && !wasHeld) {
@@ -3495,6 +3773,17 @@ export class SceneManager {
         node.consumed = true; node.mesh.visible = false;
         this.audio.playPickup('key');
         this.callbacks.onPickupDelta(node.id, { kind: 'collect_fuel_can', playerName: this.localPlayerName });
+        break;
+      case 'elena_locket':
+        node.consumed = true; node.mesh.visible = false;
+        this.audio.playPickup('amulet');
+        this.callbacks.onPickupDelta(node.id, { kind: 'collect_locket', playerName: this.localPlayerName });
+        break;
+      case 'npc':
+        if (node.npcId) {
+          this.activeNpcId = node.npcId;
+          this.releasePointerLock();
+        }
         break;
       case 'crank_fuse':
         if (this.progress.chapelKeyFound) {
@@ -3741,9 +4030,10 @@ export class SceneManager {
         this.audio.playDoorCreak();
         this.callbacks.onPickupDelta('sari_shutter', { kind: 'open_sari_shutter', playerName: this.localPlayerName });
       });
-    } else if (nearest.kind === 'well_winch' && this.progress.outpostKeyFound && !this.progress.wellBucketLowered) {
+    } else if (nearest.kind === 'well_winch' && !this.progress.wellCompleted && this.wellAnimTimer <= 0) {
       this.setLocalHoldStation(null);
-      advanceHold('well', 'Lowering bucket into Dry Well...', 1.9, undefined, () => {
+      advanceHold('well', 'Lowering bucket into Dry Well...', 1.2, undefined, () => {
+        this.wellAnimTimer = 2.5;
         this.callbacks.onPickupDelta('well_winch', { kind: 'lower_well_bucket', playerName: this.localPlayerName });
       });
     } else if (nearest.kind === 'fuel_valve' && !this.progress.generatorRestored && partsReady) {
@@ -3994,7 +4284,33 @@ export class SceneManager {
     const shutterY = this.progress?.sariShutterOpen ? 3.2 : 1.35;
     this.sariShutterMesh.position.y = THREE.MathUtils.damp(this.sariShutterMesh.position.y, shutterY, 5, dt);
     this.outpostDoorPivot.rotation.y = THREE.MathUtils.damp(this.outpostDoorPivot.rotation.y, this.outpostDoorScareDone ? -1.4 : 0, 2.2, dt);
-    this.wellBucketMesh.position.y = THREE.MathUtils.damp(this.wellBucketMesh.position.y, this.progress?.wellBucketLowered ? 0.65 : 1.65, 3.5, dt);
+    if (this.wellAnimTimer > 0) {
+      this.wellAnimTimer = Math.max(0, this.wellAnimTimer - dt);
+      const t = 1 - this.wellAnimTimer / 2.5; // 0 -> 1 over 2.5s
+      // Drop into shaft during first half, rise back to rim during second half
+      const yBucket = t < 0.5 ? THREE.MathUtils.lerp(1.65, -0.35, t * 2) : THREE.MathUtils.lerp(-0.35, 1.38, (t - 0.5) * 2);
+      this.wellBucketMesh.position.y = yBucket;
+      if (this.wellAnimTimer === 0 && this.progress?.wellBucketLowered) {
+        if (!this.progress.fuelCanFound) this.fuelCanNode.mesh.visible = true;
+        if (!this.progress.tarnishedLocketFound) this.locketNode.mesh.visible = true;
+      }
+    } else {
+      this.wellBucketMesh.position.y = THREE.MathUtils.damp(this.wellBucketMesh.position.y, this.progress?.wellCompleted ? 1.38 : 1.65, 4.5, dt);
+    }
+    this.npcRigs.forEach((n) => {
+      if (n.rig.group.visible) {
+        n.rig.updateAnimation({
+          dt,
+          elapsed: this.elapsed,
+          horizontalSpeed: 0,
+          isCrouching: false,
+          flashlightOn: false,
+          alive: true,
+          yaw: n.rig.group.rotation.y,
+          pitch: 0,
+        });
+      }
+    });
     this.stairGateMesh.position.y = THREE.MathUtils.damp(this.stairGateMesh.position.y, this.progress?.stairGateUnlocked ? 3.6 : 1.1, 4.5, dt);
     this.trapdoorMesh.position.y = THREE.MathUtils.damp(this.trapdoorMesh.position.y, this.progress?.trapdoorUnlocked ? 3.6 : 1.1, 4.5, dt);
 
@@ -4270,42 +4586,49 @@ export class SceneManager {
     const targetRoll = -strafeInput * (sprinting ? 0.032 : 0.018);
     this.cameraRoll = THREE.MathUtils.damp(this.cameraRoll, targetRoll, 9, dt);
 
-    // Dynamic FOV (72° idle/walk -> 80° sprint -> 52° Right-Click / Z zoom squint; punch during hit)
+    // Dynamic FOV (72° idle/walk -> 80° sprint -> 52° Right-Click / Z zoom; fast 72° -> 38° jumpscare punch!)
     const zoomHeld = this.isZooming || Boolean(this.keysPressed['KeyZ']);
     const targetFov =
-      this.jumpscareTimer > 0.65
-        ? 64
+      this.jumpscareTimer > 0.25
+        ? 38
         : zoomHeld && !this.isModalOpen()
           ? 52
           : sprinting
             ? 80
             : 72;
-    this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, zoomHeld ? 11 : 7, dt);
+    this.currentFov = THREE.MathUtils.damp(
+      this.currentFov,
+      targetFov,
+      this.jumpscareTimer > 0.25 ? 24 : zoomHeld ? 11 : 7,
+      dt
+    );
     if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }
 
-    // Subtle 0.12s camera lock toward entity on hit jumpscare
-    if (this.jumpscareTimer > 0.95) {
+    // Aggressive camera snap toward entity face with erratic micro-jitter during jumpscare
+    if (this.jumpscareTimer > 0.35) {
       const dx = this.jumpscareFocusPos.x - this.playerPos.x;
       const dz = this.jumpscareFocusPos.z - this.playerPos.z;
       const lookYaw = Math.atan2(-dx, -dz);
       const diff = ((lookYaw - this.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      this.yaw += diff * Math.min(1, dt * 8.5);
+      this.yaw += diff * Math.min(1, dt * 18);
+      this.pitch = THREE.MathUtils.damp(this.pitch, 0.05 + (Math.random() - 0.5) * 0.14, 18, dt);
     }
 
     this.cameraShake = Math.max(0, this.cameraShake - dt * 1.15);
+    const jitter = this.jumpscareTimer > 0 ? 0.24 : 0.14;
     _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
     this.camera.position.set(
-      this.playerPos.x + _right.x * bobX + (Math.random() - 0.5) * this.cameraShake * 0.14,
-      this.playerPos.y + bobY + (Math.random() - 0.5) * this.cameraShake * 0.14,
+      this.playerPos.x + _right.x * bobX + (Math.random() - 0.5) * this.cameraShake * jitter,
+      this.playerPos.y + bobY + (Math.random() - 0.5) * this.cameraShake * jitter,
       this.playerPos.z + _right.z * bobX
     );
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
-    this.camera.rotation.z = this.cameraRoll;
+    this.camera.rotation.z = this.cameraRoll + (this.jumpscareTimer > 0 ? (Math.random() - 0.5) * 0.12 : 0);
 
     _camDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     // Sync Web Audio 3D AudioListener to player's live camera position & orientation
@@ -4360,15 +4683,25 @@ export class SceneManager {
     const dualThreatActive = playerCount >= 6 && (this.progress?.act ?? 1) >= 2;
     const chapelHoldoutActive = Boolean(this.progress?.chapelHoldoutActive);
 
-    // Authoritative Chapel Bell Holdout timer (45s co-op, 18s solo)
-    if (this.isAuthoritative && this.progress?.chapelHoldoutActive) {
-      this.progress.chapelHoldoutRemaining = Math.max(0, this.progress.chapelHoldoutRemaining - dt);
+    // Authoritative one-shot Chapel Bell Holdout timer (14s total, max 4 tolls every 3.5s)
+    if (
+      this.isAuthoritative &&
+      this.progress?.chapelHoldoutActive &&
+      !this.progress.chapelBellCompleted
+    ) {
+      this.progress.chapelBellTimer = Math.max(0, (this.progress.chapelBellTimer || this.progress.chapelHoldoutRemaining) - dt);
+      this.progress.chapelHoldoutRemaining = this.progress.chapelBellTimer;
       this.chapelHoldoutBellAcc += dt;
-      if (this.chapelHoldoutBellAcc >= 4.2) {
+      if (this.chapelHoldoutBellAcc >= 3.5 && this.chapelBellTolls < 4 && this.progress.chapelBellTimer > 0) {
         this.chapelHoldoutBellAcc = 0;
+        this.chapelBellTolls += 1;
         this.audio.playChapelBell3D({ x: -14.8, y: 5.0, z: 29.0 });
       }
-      if (this.progress.chapelHoldoutRemaining <= 0) {
+      if (this.progress.chapelBellTimer <= 0) {
+        this.progress.chapelBellCompleted = true;
+        this.progress.chapelHoldoutActive = false;
+        this.audio.stopChapelBell();
+        this.callbacks.onChapelComplete?.();
         this.callbacks.onWorldAction({ kind: 'complete_chapel_holdout' });
       }
     }
@@ -4669,7 +5002,7 @@ export class SceneManager {
         y: this.playerPos.y,
         z: this.playerPos.z,
         yaw: this.yaw,
-        pitch: this.pitch,
+        pitch: THREE.MathUtils.clamp(this.pitch, -1.1, 1.1),
         flashlightOn: this.flashlightOn,
         isCrouching: this.isCrouching,
         isHiding: this.isHiding,
@@ -4709,6 +5042,7 @@ export class SceneManager {
         gazeTerror,
         zoneName: this.getZoneName(),
         activeDiary: this.activeDiary,
+        activeNpcId: this.activeNpcId,
         studyLockOpen: this.studyLockOpen,
         trapdoorLockOpen: this.trapdoorLockOpen,
         brazierChoiceOpen: this.brazierChoiceOpen,
@@ -4848,8 +5182,14 @@ export class SceneManager {
     if (nearest.kind === 'archway_gate' && !this.progress.boltCuttersFound) {
       return { prompt: 'Chained Archway Gate', subtext: 'Find Bolt Cutters inside Mang Kiko’s Sari-Sari Store' };
     }
-    if (nearest.kind === 'well_winch' && !this.progress.outpostKeyFound) {
-      return { prompt: 'Locked Winch House', subtext: 'Requires Outpost Key from Barangay Outpost' };
+    if (nearest.kind === 'well_winch' && this.wellAnimTimer > 0) {
+      return { prompt: 'Well Bucket Moving...', subtext: 'Wait for the rusted bucket to surface' };
+    }
+    if (nearest.kind === 'well_winch' && this.progress.wellCompleted) {
+      return { prompt: 'Dry Well', subtext: 'The bucket has already been raised' };
+    }
+    if (nearest.kind === 'well_winch') {
+      return { prompt: 'Hold [E] to Lower Well Bucket', subtext: 'Pull up whatever lies at the bottom of the shaft' };
     }
     if (nearest.kind === 'crank_fuse' && !this.progress.chapelKeyFound) {
       return { prompt: 'Locked Tool Shed', subtext: 'Requires Chapel Key (light all 3 Chapel candles)' };

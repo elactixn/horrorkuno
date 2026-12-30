@@ -637,13 +637,33 @@ export class AudioEngine {
     });
   }
 
+  private activeBellNodes: { osc: OscillatorNode; gain: GainNode }[] = [];
+
+  public stopChapelBell(): void {
+    if (!this.ctx) {
+      this.activeBellNodes = [];
+      return;
+    }
+    const now = this.ctx.currentTime;
+    this.activeBellNodes.forEach(({ osc, gain }) => {
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0001, now, 0.04);
+        osc.stop(now + 0.16);
+      } catch {
+        // already stopped
+      }
+    });
+    this.activeBellNodes = [];
+  }
+
   public playChapelBell(): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
     const partials = [
-      { freq: 196, gain: 0.36, decay: 3.4 },
-      { freq: 392, gain: 0.22, decay: 2.6 },
-      { freq: 472, gain: 0.16, decay: 2.2 },
+      { freq: 196, gain: 0.36, decay: 3.1 },
+      { freq: 392, gain: 0.22, decay: 2.5 },
+      { freq: 472, gain: 0.16, decay: 2.1 },
       { freq: 784, gain: 0.09, decay: 1.4 },
     ];
     partials.forEach((p) => {
@@ -657,6 +677,11 @@ export class AudioEngine {
       g.gain.exponentialRampToValueAtTime(0.001, now + p.decay);
       osc.connect(g);
       g.connect(this.masterGain);
+      const entry = { osc, gain: g };
+      this.activeBellNodes.push(entry);
+      osc.onended = () => {
+        this.activeBellNodes = this.activeBellNodes.filter((n) => n !== entry);
+      };
       osc.start(now);
       osc.stop(now + p.decay + 0.05);
     });
@@ -953,9 +978,40 @@ export class AudioEngine {
       g.gain.exponentialRampToValueAtTime(0.001, now + p.decay);
       osc.connect(g);
       g.connect(panner);
+      const entry = { osc, gain: g };
+      this.activeBellNodes.push(entry);
+      osc.onended = () => {
+        this.activeBellNodes = this.activeBellNodes.filter((n) => n !== entry);
+      };
       osc.start(now);
       osc.stop(now + p.decay + 0.05);
     });
+  }
+
+  public playNpcVoiceCue(npcId: string): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const baseFreq =
+      npcId === 'mang_ernesto' ? 128 : npcId === 'aling_pilar' ? 205 : 172;
+    for (let i = 0; i < 3; i++) {
+      const start = now + i * 0.14;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq * (0.94 + Math.random() * 0.14), start);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.86, start + 0.11);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 540;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.09, start + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.12);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.13);
+    }
   }
 
   public playFloorCreak(gainLevel = 0.15): void {

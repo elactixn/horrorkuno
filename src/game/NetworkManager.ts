@@ -4,6 +4,7 @@ import type {
   EndingId,
   EntitySyncState,
   NetMessage,
+  NpcId,
   PingMarker,
   PlayerLobbyInfo,
   RemotePlayerState,
@@ -52,6 +53,14 @@ export interface NetworkCallbacks {
   onMimicCallReceived?: (x: number, y: number, z: number, line: string) => void;
   onRemoteVoiceStream?: (peerId: string, stream: MediaStream) => void;
   onRemoteVoiceEnded?: (peerId: string) => void;
+  onChapelComplete?: () => void;
+  onNpcDialogueReceived?: (payload: {
+    npcId: NpcId;
+    questionId: string;
+    questionText: string;
+    responseText: string;
+    askedBy: string;
+  }) => void;
   onEndingTriggered: (endingId: EndingId, sacrificeName?: string) => void;
 }
 
@@ -421,6 +430,20 @@ export class NetworkManager {
         this.callbacks.onWorldSync(this.progress);
         break;
       }
+
+      case 'NPC_DIALOGUE': {
+        if (!this.progress.askedNpcQuestions.includes(msg.questionId)) {
+          this.progress = {
+            ...this.progress,
+            askedNpcQuestions: [...this.progress.askedNpcQuestions, msg.questionId],
+          };
+          this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+          this.callbacks.onWorldSync(this.progress);
+        }
+        this.callbacks.onNpcDialogueReceived?.(msg);
+        this.broadcastToClients(msg, senderId);
+        break;
+      }
     }
   }
 
@@ -487,6 +510,22 @@ export class NetworkManager {
 
       case 'mimic_call':
         this.callbacks.onMimicCallReceived?.(msg.x, msg.y, msg.z, msg.line);
+        break;
+
+      case 'CHAPEL_COMPLETE':
+        this.processClientPickupDelta({ kind: 'complete_chapel_holdout' });
+        this.callbacks.onChapelComplete?.();
+        break;
+
+      case 'NPC_DIALOGUE':
+        if (!this.progress.askedNpcQuestions.includes(msg.questionId)) {
+          this.progress = {
+            ...this.progress,
+            askedNpcQuestions: [...this.progress.askedNpcQuestions, msg.questionId],
+          };
+          this.callbacks.onWorldSync(this.progress);
+        }
+        this.callbacks.onNpcDialogueReceived?.(msg);
         break;
 
       case 'trigger_ending':
@@ -640,6 +679,38 @@ export class NetworkManager {
     this.callbacks.onMimicCallReceived?.(x, y, z, line);
     if (this.mode === 'host') {
       this.broadcastToClients({ type: 'mimic_call', x, y, z, line });
+    }
+  }
+
+  public sendChapelComplete(): void {
+    if (this.mode === 'client') return;
+    this.callbacks.onChapelComplete?.();
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'CHAPEL_COMPLETE' });
+    }
+  }
+
+  public sendNpcDialogue(payload: {
+    npcId: NpcId;
+    questionId: string;
+    questionText: string;
+    responseText: string;
+    askedBy: string;
+  }): void {
+    if (!this.progress.askedNpcQuestions.includes(payload.questionId)) {
+      this.progress = {
+        ...this.progress,
+        askedNpcQuestions: [...this.progress.askedNpcQuestions, payload.questionId],
+      };
+      this.callbacks.onWorldSync(this.progress);
+    }
+    this.callbacks.onNpcDialogueReceived?.(payload);
+    const msg: NetMessage = { type: 'NPC_DIALOGUE', ...payload };
+    if (this.mode === 'host') {
+      this.broadcastToClients({ type: 'world_sync', progress: this.progress });
+      this.broadcastToClients(msg);
+    } else if (this.mode === 'client' && this.hostConn?.open) {
+      this.hostConn.send(msg);
     }
   }
 

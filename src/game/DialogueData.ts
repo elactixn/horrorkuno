@@ -1,4 +1,4 @@
-import type { DiaryEntry, EntityType, StorySubtitleEvent } from './types';
+import type { DiaryEntry, EntityType, NpcDefinition, NpcId, StorySubtitleEvent } from './types';
 
 let subtitleSeq = 0;
 function nextSubId(prefix: string): string {
@@ -495,3 +495,88 @@ export function getEntityWhisperSubtitle(
     durationMs: behavior === 'chase' ? 4200 : 3500,
   };
 }
+
+export const NPC_DEFINITIONS: Record<NpcId, NpcDefinition> = {
+  mang_ernesto: {
+    id: 'mang_ernesto',
+    name: 'Mang Ernesto',
+    role: 'Retired Barangay Tanod',
+    location: 'Barangay Outpost Doorway',
+    greetingTagalog: 'Huwag kayong magpapa-abot sa hamog...',
+    greeting: 'Keep your flashlight low. I stayed behind to keep the kerosene lamp lit for whoever still came looking.',
+    avatarPreset: 6,
+    questions: [
+      {
+        id: 'ernesto_gone',
+        question: 'Where did everyone go?',
+        tagalog: 'Lumikas sila noong Oktubre 30...',
+        response: 'Every family evacuated San Isidro after three neighbors vanished near the bamboo grove. By sunset the bridge gave out—nobody has come back up that road since.',
+      },
+      {
+        id: 'ernesto_lola',
+        question: 'What happened to Lola Soling?',
+        tagalog: 'May dala siyang lumang oracion at sampaguita.',
+        response: 'She locked the ancestral house from the outside and carried a bundle of brass keys straight toward the giant Balete. She swore the 1924 pact was waking up again.',
+      },
+      {
+        id: 'ernesto_gate',
+        question: 'How do we open the ancestral gate?',
+        tagalog: 'Kailangan ng gasolina mula sa balon at piyesa sa bodega.',
+        response: 'Take the key on my desk, lower the Dry Well bucket for the Fuel Can, and light all three chapel candles to drop the Tool Shed key. Only the gate generator opens the Bahay na Bato.',
+      },
+    ],
+  },
+  aling_pilar: {
+    id: 'aling_pilar',
+    name: 'Aling Pilar',
+    role: 'Old Chapel Caretaker',
+    location: 'Old Stone Chapel Pew',
+    greetingTagalog: 'Salamat at natapos ang kampana...',
+    greeting: 'The bell stopped ringing. Sit a moment out of the rain—you are pale as candle wax.',
+    avatarPreset: 5,
+    questions: [
+      {
+        id: 'pilar_elena',
+        question: 'Who is the woman in white?',
+        tagalog: 'Si Elena—ikinasal at inialay noong 1924.',
+        response: 'Her name was Elena. The elders offered her on her wedding night to hold back the river flood. If you meet her in the hall, look at the floor—never straight into her face.',
+      },
+      {
+        id: 'pilar_fake',
+        question: 'What is the fake amulet?',
+        tagalog: 'Huwag mong susunugin ang Matang Basag!',
+        response: 'Four medallions sit inside the house, but the Cracked Eye is carved from black Balete bark. Burn it in the brazier and you give her a living body to walk out in.',
+      },
+      {
+        id: 'pilar_stay',
+        question: 'Why did you stay behind?',
+        tagalog: 'May iniwan akong puting sampaguita sa bangko.',
+        response: 'I left Sampaguita Offering #1 on the back chapel pew. Gather the other two from the kitchen sill and master bedroom window—if you lay all three at her grave, she may rest without fire.',
+      },
+    ],
+  },
+  lola_soling: {
+    id: 'lola_soling',
+    name: 'Lola Soling Cruz',
+    role: 'San Isidro Elder',
+    location: 'Giant Balete Clearing Steps',
+    greetingTagalog: 'Nakarating din kayo, apo...',
+    greeting: 'You made it through the bamboo. Stay close to the stone steps—heavy hooves circle just past the lanterns.',
+    avatarPreset: 1,
+    questions: [
+      {
+        id: 'soling_end',
+        question: 'How do we end this cleanly?',
+        tagalog: 'Sunugin lamang ang tatlong tunay na tanso.',
+        response: 'Feed the three Blessed Incense Sticks and the three true brass amulets into the Cleansing Brazier. Leave the black Cracked Eye bark out of the flame, then run through the Dawn Gate.',
+      },
+      {
+        id: 'soling_free',
+        question: 'Is there a way to free Elena without burning the pact?',
+        tagalog: 'Ang tatlong puting sampaguita sa kanyang puntod...',
+        response: 'Yes. Bring all three white Sampaguita garlands to Elena’s grave marker under the aerial roots. Forgiveness quiets the storm faster than iron or fire.',
+      },
+    ],
+  },
+};
+

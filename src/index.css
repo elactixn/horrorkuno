@@ -40,13 +40,23 @@
 }
 
 @keyframes jumpscareShake {
-  0% { transform: translate(0, 0) scale(1.06); filter: contrast(1.6) saturate(1.4); }
-  15% { transform: translate(-18px, 12px) scale(1.16); filter: invert(0.12) contrast(2.1); }
-  30% { transform: translate(16px, -14px) scale(1.12); filter: contrast(1.8) saturate(1.6); }
-  45% { transform: translate(-14px, -10px) scale(1.22); filter: invert(0.18) contrast(2.3); }
-  60% { transform: translate(18px, 10px) scale(1.15); filter: contrast(1.9); }
-  75% { transform: translate(-10px, 8px) scale(1.18); filter: contrast(2.0); }
-  100% { transform: translate(0, 0) scale(1.08); filter: contrast(1.4); }
+  0% { transform: translate(0, 0) scale(1.08) rotate(0deg); filter: contrast(1.9) saturate(0.28); }
+  12% { transform: translate(-22px, 14px) scale(1.18) rotate(-1.5deg); filter: contrast(2.35) saturate(0.15) brightness(1.18); }
+  25% { transform: translate(19px, -16px) scale(1.14) rotate(1.2deg); filter: contrast(2.1) saturate(0.45); }
+  38% { transform: translate(-16px, -12px) scale(1.24) rotate(-0.8deg); filter: contrast(2.4) saturate(0.18) brightness(1.22); }
+  52% { transform: translate(20px, 11px) scale(1.17) rotate(1.6deg); filter: contrast(2.15) saturate(0.32); }
+  68% { transform: translate(-14px, 9px) scale(1.22) rotate(-1.1deg); filter: contrast(2.3) saturate(0.2); }
+  84% { transform: translate(12px, -9px) scale(1.15) rotate(0.7deg); filter: contrast(2.05) saturate(0.38); }
+  100% { transform: translate(0, 0) scale(1.1) rotate(0deg); filter: contrast(1.7) saturate(0.25); }
+}
+
+@keyframes jumpscareFlash {
+  0% { opacity: 0.72; }
+  18% { opacity: 0.14; }
+  32% { opacity: 0.58; }
+  55% { opacity: 0.08; }
+  74% { opacity: 0.42; }
+  100% { opacity: 0.12; }
 }
 
 @keyframes subtitleFadeIn {
@@ -68,12 +78,24 @@
 }
 
 .jumpscare-active {
-  animation: jumpscareShake 0.14s linear infinite;
+  animation: jumpscareShake 0.13s steps(2) infinite;
+}
+
+.jumpscare-flash {
+  animation: jumpscareFlash 0.16s linear infinite;
+}
+
+.jumpscare-grain-spike {
+  background-image: repeating-radial-gradient(rgba(255, 244, 240, 0.16) 0 1px, transparent 1px 3px);
+  background-size: 4px 4px;
+  animation: subtleGrain 0.08s steps(2) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .horror-grain,
-  .jumpscare-active {
+  .jumpscare-active,
+  .jumpscare-flash,
+  .jumpscare-grain-spike {
     animation: none;
   }
 }

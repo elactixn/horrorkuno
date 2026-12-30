@@ -101,8 +101,12 @@ export function createInitialProgress(totalPlayers: number): WorldProgressState 
     chapelCandlesLit: [],
     chapelKeyFound: false,
     chapelBellTriggered: false,
+    chapelBellCompleted: false,
+    chapelBellTimer: 0,
     wellBucketLowered: false,
+    wellCompleted: false,
     fuelCanFound: false,
+    tarnishedLocketFound: false,
     crankFuseFound: false,
     generatorRestored: false,
     houseDoorUnlocked: false,
@@ -147,6 +151,7 @@ export function createInitialProgress(totalPlayers: number): WorldProgressState 
 
     sampaguitaCollected: [],
     diariesRead: [],
+    askedNpcQuestions: [],
     sacrificePlayerName: null,
     fogTimerSeconds: count >= 6 ? 660 : count >= 4 ? 540 : 420,
     playersAlive: count,
@@ -248,13 +253,23 @@ export function getCurrentObjectives(progress: WorldProgressState): ObjectiveVie
         subtasks: [
           { label: 'Outpost Key (Barangay Outpost desk)', done: progress.outpostKeyFound },
           {
-            label: progress.chapelHoldoutActive
-              ? `Chapel Bell ringing (${Math.ceil(progress.chapelHoldoutRemaining)}s left)`
-              : `Old Chapel candles (${progress.chapelCandlesLit.length}/3) → Chapel Key`,
-            done: progress.chapelKeyFound,
-            warning: progress.chapelHoldoutActive,
+            label: progress.chapelBellCompleted
+              ? 'Chapel Bell survived → Chapel Key'
+              : progress.chapelHoldoutActive
+                ? `Chapel Bell ringing (${Math.ceil(progress.chapelHoldoutRemaining)}s left)`
+                : `Old Chapel candles (${progress.chapelCandlesLit.length}/3) → Chapel Key`,
+            done: progress.chapelBellCompleted && progress.chapelKeyFound,
+            warning: progress.chapelHoldoutActive && !progress.chapelBellCompleted,
           },
-          { label: 'Dry Well bucket → Generator Fuel Can', done: progress.fuelCanFound },
+          ...(progress.chapelBellCompleted
+            ? [{ label: 'Chapel Bell survived', done: true }]
+            : []),
+          {
+            label: progress.wellCompleted
+              ? 'Dry Well bucket raised → Fuel Can & Locket'
+              : 'Dry Well bucket → Generator Fuel Can',
+            done: progress.fuelCanFound,
+          },
           { label: 'Tool Shed → Generator Crank & Heavy Fuse', done: progress.crankFuseFound },
           ...(progress.requiredParts > 0
             ? [
@@ -397,6 +412,7 @@ export function applyWorldAction(
     incenseCollected: [...prev.incenseCollected],
     sampaguitaCollected: [...prev.sampaguitaCollected],
     diariesRead: [...prev.diariesRead],
+    askedNpcQuestions: [...prev.askedNpcQuestions],
     extraPartsFound: [...prev.extraPartsFound],
     decoyItemsFound: [...prev.decoyItemsFound],
     isolatedPlayerIds: [...prev.isolatedPlayerIds],
@@ -452,15 +468,16 @@ export function applyWorldAction(
     case 'light_chapel_candle':
       if (next.matchboxFound && !next.chapelCandlesLit.includes(action.candleId)) {
         next.chapelCandlesLit.push(action.candleId);
-        if (next.chapelCandlesLit.length >= 3 && !next.chapelBellTriggered) {
+        if (next.chapelCandlesLit.length >= 3 && !next.chapelBellTriggered && !next.chapelBellCompleted) {
           next.chapelBellTriggered = true;
           next.chapelHoldoutActive = true;
-          next.chapelHoldoutRemaining = next.totalPlayers >= 3 ? 45 : 18;
+          next.chapelBellTimer = 14;
+          next.chapelHoldoutRemaining = 14;
           dialogue = {
             id: `chapel-holdout-${Date.now()}`,
             speaker: 'Old Chapel Bell',
             tagalogText: 'Huwag kayong aalis! Malapit na siyang lumabas!',
-            text: `The chapel bell tolls relentlessly — survive for ${Math.ceil(next.chapelHoldoutRemaining)} seconds until the key drops!`,
+            text: 'The chapel bell tolls relentlessly — survive for 14 seconds until the key drops!',
             style: 'narrative',
             durationMs: 4800,
           };
@@ -471,7 +488,9 @@ export function applyWorldAction(
       break;
 
     case 'complete_chapel_holdout':
-      if (next.chapelHoldoutActive && !next.chapelKeyFound) {
+      if (!next.chapelBellCompleted) {
+        next.chapelBellCompleted = true;
+        next.chapelBellTimer = 0;
         next.chapelHoldoutActive = false;
         next.chapelHoldoutRemaining = 0;
         next.chapelKeyFound = true;
@@ -480,8 +499,9 @@ export function applyWorldAction(
       break;
 
     case 'lower_well_bucket':
-      if (next.outpostKeyFound && !next.wellBucketLowered) {
+      if (!next.wellCompleted) {
         next.wellBucketLowered = true;
+        next.wellCompleted = true;
         dialogue = getStoryBeatSubtitle('well_lowered', action.playerName);
       }
       break;
@@ -490,6 +510,26 @@ export function applyWorldAction(
       if (next.wellBucketLowered && !next.fuelCanFound) {
         next.fuelCanFound = true;
         dialogue = getStoryBeatSubtitle('fuel_can', action.playerName);
+      }
+      break;
+
+    case 'collect_locket':
+      if (next.wellBucketLowered && !next.tarnishedLocketFound) {
+        next.tarnishedLocketFound = true;
+        dialogue = {
+          id: `locket-${Date.now()}`,
+          speaker: action.playerName,
+          tagalogText: 'Medalyon ni Elena... basang-basa pa ng putik.',
+          text: "Elena's Tarnished Locket recovered from the well ledge. Engraved inside: Nov. 2, 1924.",
+          style: 'character',
+          durationMs: 5200,
+        };
+      }
+      break;
+
+    case 'ask_npc':
+      if (!next.askedNpcQuestions.includes(action.questionId)) {
+        next.askedNpcQuestions.push(action.questionId);
       }
       break;
 

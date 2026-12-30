@@ -140,8 +140,12 @@ export interface WorldProgressState {
   chapelCandlesLit: string[]; // 'c1','c2','c3'
   chapelKeyFound: boolean;
   chapelBellTriggered: boolean;
+  chapelBellCompleted: boolean;
+  chapelBellTimer: number;
   wellBucketLowered: boolean;
+  wellCompleted: boolean;
   fuelCanFound: boolean;
+  tarnishedLocketFound: boolean;
   crankFuseFound: boolean;
   generatorRestored: boolean;
   houseDoorUnlocked: boolean;
@@ -194,6 +198,7 @@ export interface WorldProgressState {
   // Shared collectibles & status
   sampaguitaCollected: string[]; // 3 hidden garlands for Ending 6
   diariesRead: string[];
+  askedNpcQuestions: string[];
   sacrificePlayerName: string | null;
   fogTimerSeconds: number;
   playersAlive: number;
@@ -221,6 +226,7 @@ export interface HudSnapshot {
   gazeTerror: number; // 0..1
   zoneName: string;
   activeDiary: DiaryEntry | null;
+  activeNpcId: NpcId | null;
   studyLockOpen: boolean; // 4-digit ancestral plaque (1924)
   trapdoorLockOpen: boolean; // 4-dial brass trapdoor lock (1924)
   brazierChoiceOpen: boolean;
@@ -306,7 +312,29 @@ export type NetMessage =
   | { type: 'player_stat_delta'; playerId: string; playerName: string; revives?: number; cluesFound?: number; sanitySample?: number; timesDowned?: number }
   | { type: 'mimic_call'; x: number; y: number; z: number; line: string }
   | { type: 'player_spirit'; playerId: string; playerName: string }
+  | { type: 'CHAPEL_COMPLETE' }
+  | { type: 'NPC_DIALOGUE'; npcId: NpcId; questionId: string; questionText: string; responseText: string; askedBy: string }
   | { type: 'trigger_ending'; endingId: EndingId; sacrificeName?: string };
+
+export type NpcId = 'mang_ernesto' | 'aling_pilar' | 'lola_soling';
+
+export interface NpcQuestionOption {
+  id: string;
+  question: string;
+  response: string;
+  tagalog?: string;
+}
+
+export interface NpcDefinition {
+  id: NpcId;
+  name: string;
+  role: string;
+  location: string;
+  greeting: string;
+  greetingTagalog: string;
+  avatarPreset: number;
+  questions: NpcQuestionOption[];
+}
 
 export type WorldActionPayload =
   | { kind: 'collect_watch'; playerName: string }
@@ -319,7 +347,9 @@ export type WorldActionPayload =
   | { kind: 'complete_chapel_holdout' }
   | { kind: 'lower_well_bucket'; playerName: string }
   | { kind: 'collect_fuel_can'; playerName: string }
+  | { kind: 'collect_locket'; playerName: string }
   | { kind: 'collect_crank_fuse'; playerName: string }
+  | { kind: 'ask_npc'; npcId: NpcId; questionId: string; playerName: string }
   | { kind: 'collect_extra_part'; partId: string; playerName: string }
   | { kind: 'inspect_decoy'; decoyId: string; playerName: string }
   | { kind: 'restore_generator'; playerName: string }

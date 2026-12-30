@@ -210,6 +210,8 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x1a1816, roughness: 0.35, metalness: 0.7 });
 
   const bodyRoot = new THREE.Group();
+  // Inner features face local +Z; rotating PI aligns avatar forward with Three.js camera forward (-Z)
+  bodyRoot.rotation.y = Math.PI;
   group.add(bodyRoot);
 
   // ---- Blocky Legs (Roblox R6-inspired proportions, anchored at hips y = 0.74) ----
@@ -403,43 +405,45 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
   rForearm.position.y = -0.4;
   rightArm.add(rSleeve, rForearm);
 
-  // Held 3D Flashlight + Volumetric Cone in right hand
+  // Held 3D Flashlight + Volumetric Cone aligned straight along arm (-Y) axis
+  // When rightArm.rotation.x = -Math.PI/2 - pitch, local -Y points forward along local +Z (= world -Z)
+  // and tilts UP when pitch > 0, DOWN when pitch < 0.
   const flashBody = new THREE.Mesh(
     new THREE.CylinderGeometry(0.04, 0.036, 0.26, 8),
     new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.45, metalness: 0.8 })
   );
-  flashBody.rotation.x = Math.PI / 2;
-  flashBody.position.set(0, -0.5, 0.12);
+  flashBody.position.set(0, -0.58, 0);
 
   const lens = new THREE.Mesh(
     new THREE.CircleGeometry(0.036, 8),
-    new THREE.MeshBasicMaterial({ color: 0xfff1cf })
+    new THREE.MeshBasicMaterial({ color: 0xfff1cf, side: THREE.DoubleSide })
   );
-  lens.position.set(0, -0.5, 0.255);
+  lens.rotation.x = Math.PI / 2;
+  lens.position.set(0, -0.715, 0);
 
-  const coneGeo = new THREE.ConeGeometry(1.15, 5.2, 12, 1, true);
-  coneGeo.translate(0, -2.6, 0);
-  coneGeo.rotateX(Math.PI / 2);
+  // ConeGeometry apex sits at +h/2 (y=0 after translate) and wide base extends straight down -Y
+  const coneGeo = new THREE.ConeGeometry(1.15, 5.4, 16, 1, true);
+  coneGeo.translate(0, -2.7, 0);
   const coneMat = new THREE.MeshBasicMaterial({
     color: 0xffebc2,
     transparent: true,
-    opacity: 0.065,
+    opacity: 0.075,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
   });
   const coneMesh = new THREE.Mesh(coneGeo, coneMat);
-  coneMesh.position.set(0, -0.5, 0.26);
+  coneMesh.position.set(0, -0.72, 0);
 
   rightArm.add(flashBody, lens, coneMesh);
   torsoPivot.add(rightArm);
 
   // Subtle teammate SpotLight (kept permanent — intensity modulated to avoid shader stalls!)
-  const flashlightLight = new THREE.SpotLight(0xffecc9, 0, 12, Math.PI / 6.2, 0.65, 1.8);
+  const flashlightLight = new THREE.SpotLight(0xffecc9, 0, 14, Math.PI / 6.0, 0.65, 1.7);
   const flashlightTarget = new THREE.Object3D();
   flashlightLight.target = flashlightTarget;
   rightArm.add(flashlightLight);
-  flashlightLight.position.set(0, -0.5, 0.26);
+  flashlightLight.position.set(0, -0.72, 0);
 
   let stridePhase = 0;
   const _wPos = new THREE.Vector3();
@@ -487,22 +491,26 @@ export function buildRobloxFilipinoAvatar(presetIndex: number): RobloxAvatarRig 
         dt
       );
 
-      // Head tracks vertical look pitch
-      headPivot.rotation.x = THREE.MathUtils.damp(headPivot.rotation.x, -pitch * 0.65, 10, dt);
+      // Clamp pitch smoothly to match remote camera look range
+      const clampedPitch = THREE.MathUtils.clamp(pitch, -1.1, 1.1);
 
-      // Flashlight arm aims cleanly forward + tracks vertical pitch
-      const aimX = THREE.MathUtils.clamp(Math.PI / 2 - pitch * 0.9, 0.4, Math.PI - 0.35);
+      // Head tracks vertical look pitch (positive pitch tilts local +Z face UP)
+      headPivot.rotation.x = THREE.MathUtils.damp(headPivot.rotation.x, -clampedPitch * 0.75, 10, dt);
+
+      // Flashlight arm aims straight forward along camera yaw & pitch:
+      // Rx(-Math.PI/2 - pitch) maps (0, -1, 0) -> (0, sin(pitch), cos(pitch)) in bodyRoot (= world -Z forward!)
+      const aimX = THREE.MathUtils.clamp(-Math.PI / 2 - clampedPitch, -Math.PI + 0.35, -0.35);
       rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, aimX, 12, dt);
 
       coneMesh.visible = flashlightOn;
       lens.visible = flashlightOn;
-      flashlightLight.intensity = flashlightOn ? 1.8 : 0;
+      flashlightLight.intensity = flashlightOn ? 2.2 : 0;
 
       if (flashlightOn) {
         coneMesh.getWorldPosition(_wPos);
         coneMesh.getWorldQuaternion(_wQuat);
-        _wFwd.set(0, 0, 1).applyQuaternion(_wQuat);
-        flashlightTarget.position.copy(_wPos).addScaledVector(_wFwd, 5.5);
+        _wFwd.set(0, -1, 0).applyQuaternion(_wQuat);
+        flashlightTarget.position.copy(_wPos).addScaledVector(_wFwd, 6.0);
       }
     },
   };

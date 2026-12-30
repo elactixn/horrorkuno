@@ -15,11 +15,14 @@ import {
 import type {
   DiaryEntry,
   HudSnapshot,
+  NpcId,
   StorySubtitleEvent,
   WorldProgressState,
 } from '../game/types';
 import { DIARY_ENTRIES, getCurrentObjectives } from '../game/StoryState';
+import { getJumpscarePortraitDataUrl } from '../game/JumpscareTexture';
 import { DialogueUI } from './DialogueUI';
+import { NPCModal } from './NPCModal';
 
 interface HUDProps {
   hud: HudSnapshot;
@@ -44,6 +47,8 @@ interface HUDProps {
   onSubmitTrapdoorLock: (code: string) => boolean;
   onCloseBrazierChoice: () => void;
   onSubmitBrazierChoice: (includeFake: boolean) => void;
+  onCloseNpcModal: () => void;
+  onAskNpcQuestion: (npcId: NpcId, questionId: string, questionText: string, responseText: string) => void;
   onToggleMute: () => void;
   onVolumeChange: (v: number) => void;
   onSensitivityChange: (s: number) => void;
@@ -83,6 +88,8 @@ export function HUD({
   onSubmitTrapdoorLock,
   onCloseBrazierChoice,
   onSubmitBrazierChoice,
+  onCloseNpcModal,
+  onAskNpcQuestion,
   onToggleMute,
   onVolumeChange,
   onSensitivityChange,
@@ -106,7 +113,7 @@ export function HUD({
   );
   const grainOpacity = Math.min(0.62, 0.32 + lowSanityFactor * 0.24);
   const modalOpen = Boolean(
-    hud.activeDiary || hud.studyLockOpen || hud.trapdoorLockOpen || hud.brazierChoiceOpen
+    hud.activeDiary || hud.activeNpcId || hud.studyLockOpen || hud.trapdoorLockOpen || hud.brazierChoiceOpen
   );
 
   return (
@@ -573,6 +580,16 @@ export function HUD({
         onDialClick={onDialClick}
       />
 
+      {/* Interactive Branching NPC Dialogue Modal */}
+      {hud.activeNpcId && !paused && (
+        <NPCModal
+          npcId={hud.activeNpcId}
+          askedQuestionIds={progress.askedNpcQuestions}
+          onAskQuestion={onAskNpcQuestion}
+          onClose={onCloseNpcModal}
+        />
+      )}
+
       {/* Collected 1984 Documents Drawer */}
       {showJournal && !modalOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#070809]/85 pointer-events-auto">
@@ -623,54 +640,56 @@ export function HUD({
         </div>
       )}
 
-      {/* Full-Screen Procedural Jumpscare Flash Overlay (Desaturated Dark Horror Palette) */}
-      {hud.jumpscareEntity && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060303]/92 pointer-events-none jumpscare-active">
-          {hud.jumpscareEntity === 'kaperosa' ? (
-            <svg viewBox="0 0 400 400" className="w-[82vmin] h-[82vmin]">
-              <defs>
-                <radialGradient id="kFace" cx="50%" cy="45%" r="50%">
-                  <stop offset="0%" stopColor="#9c9484" />
-                  <stop offset="70%" stopColor="#5c564c" />
-                  <stop offset="100%" stopColor="#0b0909" />
-                </radialGradient>
-              </defs>
-              <path d="M75 35 Q200 -10 325 35 L368 395 L32 395 Z" fill="#0c0a0a" />
-              <ellipse cx="200" cy="190" rx="88" ry="124" fill="url(#kFace)" />
-              <ellipse cx="162" cy="168" rx="22" ry="16" fill="#060505" />
-              <ellipse cx="238" cy="168" rx="22" ry="16" fill="#060505" />
-              <circle cx="162" cy="168" r="3.5" fill="#c2ced6" />
-              <circle cx="238" cy="168" r="3.5" fill="#c2ced6" />
-              <ellipse cx="200" cy="258" rx="32" ry="50" fill="#060404" />
-              <path d="M178 232 L184 248 L192 232 L200 250 L208 232 L216 248 L222 232" stroke="#8f887a" strokeWidth="3" fill="none" />
-            </svg>
-          ) : hud.jumpscareEntity === 'manananggal' ? (
-            <svg viewBox="0 0 400 400" className="w-[86vmin] h-[86vmin]">
-              <path d="M140 185 L12 65 L35 235 L95 190 L135 255 Z" fill="#1c1212" stroke="#2e0c0c" strokeWidth="4" />
-              <path d="M260 185 L388 65 L365 235 L305 190 L265 255 Z" fill="#1c1212" stroke="#2e0c0c" strokeWidth="4" />
-              <path d="M115 70 Q200 20 285 70 L305 300 L95 300 Z" fill="#0e0c0c" />
-              <ellipse cx="200" cy="185" rx="74" ry="100" fill="#7d776b" />
-              <ellipse cx="166" cy="166" rx="18" ry="12" fill="#090606" />
-              <ellipse cx="234" cy="166" rx="18" ry="12" fill="#090606" />
-              <circle cx="166" cy="166" r="4" fill="#c2ab6c" />
-              <circle cx="234" cy="166" r="4" fill="#c2ab6c" />
-              <path d="M155 245 Q200 315 245 245 Z" fill="#1a0707" />
-              <path d="M168 248 L175 276 L185 250 M215 250 L225 276 L232 248" stroke="#9c9484" strokeWidth="3.5" fill="none" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 400 400" className="w-[84vmin] h-[84vmin]">
-              <path d="M90 120 L40 20 L135 85 Z" fill="#121010" />
-              <path d="M310 120 L360 20 L265 85 Z" fill="#121010" />
-              <path d="M115 80 L285 80 L305 210 L250 360 L150 360 L95 210 Z" fill="#4f483e" stroke="#2e0c0c" strokeWidth="6" />
-              <ellipse cx="152" cy="175" rx="24" ry="18" fill="#090505" />
-              <ellipse cx="248" cy="175" rx="24" ry="18" fill="#090505" />
-              <circle cx="152" cy="175" r="5" fill="#cc2200" />
-              <circle cx="248" cy="175" r="5" fill="#cc2200" />
-              <path d="M155 280 L170 325 L188 282 L200 330 L214 282 L232 325 L245 280" stroke="#9c9484" strokeWidth="5" fill="#090505" />
-            </svg>
-          )}
-        </div>
-      )}
+      {/* Full-Screen 512x512 Procedural Canvas Portrait Jumpscare + Chromatic Split + Hard-Light Flash */}
+      {hud.jumpscareEntity && (() => {
+        const portraitUrl = getJumpscarePortraitDataUrl(hud.jumpscareEntity);
+        return (
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#040202]/96 pointer-events-none overflow-hidden">
+            {/* Hard-light desaturated/crimson flash layer */}
+            <div
+              className="fixed inset-0 jumpscare-flash"
+              style={{
+                mixBlendMode: 'hard-light',
+                background:
+                  'radial-gradient(circle at center, rgba(220, 210, 200, 0.45) 0%, rgba(145, 18, 22, 0.78) 65%, rgba(10, 2, 2, 0.95) 100%)',
+              }}
+            />
+            {/* Chromatic Aberration Red/Cyan Ghost Splits + Primary Portrait */}
+            <div className="relative w-[92vmin] h-[92vmin] jumpscare-active">
+              <img
+                src={portraitUrl}
+                alt=""
+                draggable={false}
+                className="absolute inset-0 w-full h-full object-contain opacity-45"
+                style={{
+                  transform: 'translate(-12px, 4px) scale(1.03)',
+                  filter: 'sepia(1) hue-rotate(-52deg) saturate(3.2) contrast(1.6)',
+                  mixBlendMode: 'screen',
+                }}
+              />
+              <img
+                src={portraitUrl}
+                alt=""
+                draggable={false}
+                className="absolute inset-0 w-full h-full object-contain opacity-38"
+                style={{
+                  transform: 'translate(11px, -3px) scale(1.02)',
+                  filter: 'sepia(1) hue-rotate(155deg) saturate(2.6) contrast(1.5)',
+                  mixBlendMode: 'screen',
+                }}
+              />
+              <img
+                src={portraitUrl}
+                alt=""
+                draggable={false}
+                className="relative w-full h-full object-contain"
+              />
+            </div>
+            {/* High-intensity film grain spike */}
+            <div className="fixed inset-0 jumpscare-grain-spike opacity-75" />
+          </div>
+        );
+      })()}
 
       {/* Pause Menu Overlay */}
       {paused && (

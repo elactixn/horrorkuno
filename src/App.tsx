@@ -12,10 +12,12 @@ import type {
   EndingId,
   GamePhase,
   HudSnapshot,
+  NpcId,
   PlayerLobbyInfo,
   StorySubtitleEvent,
   WorldProgressState,
 } from './game/types';
+import { NPC_DEFINITIONS } from './game/DialogueData';
 import { Lobby } from './components/Lobby';
 import { HUD } from './components/HUD';
 import { EndingScreen } from './components/EndingScreen';
@@ -36,6 +38,7 @@ const INITIAL_HUD: HudSnapshot = {
   gazeTerror: 0,
   zoneName: 'Barrio San Isidro Road (1984)',
   activeDiary: null,
+  activeNpcId: null,
   studyLockOpen: false,
   trapdoorLockOpen: false,
   brazierChoiceOpen: false,
@@ -220,6 +223,21 @@ export default function App() {
       onRemoteVoiceEnded: (peerId) => {
         audioRef.current?.detachRemoteVoiceStream(peerId);
       },
+      onChapelComplete: () => {
+        sceneRef.current?.stopChapelBellLocal();
+      },
+      onNpcDialogueReceived: (payload) => {
+        audioRef.current?.playNpcVoiceCue(payload.npcId);
+        const npcName = NPC_DEFINITIONS[payload.npcId].name;
+        pushSubtitle({
+          id: `npc-${payload.questionId}-${Date.now()}`,
+          speaker: `${npcName}`,
+          tagalogText: `[${payload.askedBy} asked ${npcName}]: "${payload.questionText}"`,
+          text: `${npcName}: "${payload.responseText}"`,
+          style: 'character',
+          durationMs: 7800,
+        });
+      },
     });
     network.setLocalAvatarPreset(loadSavedAvatar());
     networkRef.current = network;
@@ -275,6 +293,9 @@ export default function App() {
       },
       onStatDelta: (delta) => {
         networkRef.current?.sendStatDelta(delta);
+      },
+      onChapelComplete: () => {
+        networkRef.current?.sendChapelComplete();
       },
       onSanityCollapsed: () => {
         if (networkRef.current?.mode === 'client') {
@@ -415,6 +436,24 @@ export default function App() {
     sceneRef.current?.submitBrazierChoice(includeFake);
   }, []);
 
+  const handleCloseNpcModal = useCallback(() => {
+    sceneRef.current?.closeNpcModal();
+  }, []);
+
+  const handleAskNpcQuestion = useCallback(
+    (npcId: NpcId, questionId: string, questionText: string, responseText: string) => {
+      const askedBy = networkRef.current?.localPlayerName || playerName || 'Survivor';
+      networkRef.current?.sendNpcDialogue({
+        npcId,
+        questionId,
+        questionText,
+        responseText,
+        askedBy,
+      });
+    },
+    [playerName]
+  );
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#070809]">
       <div
@@ -474,6 +513,8 @@ export default function App() {
           onSubmitTrapdoorLock={handleSubmitTrapdoorLock}
           onCloseBrazierChoice={() => sceneRef.current?.closeBrazierChoice()}
           onSubmitBrazierChoice={handleSubmitBrazierChoice}
+          onCloseNpcModal={handleCloseNpcModal}
+          onAskNpcQuestion={handleAskNpcQuestion}
           onToggleMute={handleToggleMute}
           onVolumeChange={handleVolumeChange}
           onSensitivityChange={handleSensitivityChange}
